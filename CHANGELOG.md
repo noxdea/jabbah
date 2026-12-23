@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+- Decode every HTML named character reference, and numeric references as browsers do.
+- Add the `+` and `~` combinators and the `:is()`, `:where()`, `:nth-last-child()`,
+  `:first-of-type`, `:last-of-type`, and `:nth-of-type()` pseudo-classes, and accept
+  selector lists in `:not()`.
+- Add `Node#inner_html`.
+- Keep nested lists and tables nested, honor omitted `</head>`, `</thead>`, and `</option>`
+  tags, and merge repeated `<html>` and `<body>` tags.
+- Read quoted attribute values that contain `>`, unquoted values that end in `/`, comments
+  that end in `--!>`, declarations such as `<![if !mso]>`, and a stray `</>`, which raised
+  `FrozenError`.
+- Serialize `script` and `style` text without escaping it.
+- Bound nesting to 256 levels, so deeply nested input no longer exhausts the stack.
+- Keep the content of unknown elements when sanitizing instead of deleting it.
+- Block remote images written as `/\host`, `https:host`, or `ftp:`, and relative images that
+  `base_url:` makes remote. Allowlist URL schemes, and drop `http-equiv` metadata.
+- Keep links with spaces or non-ASCII characters when `base_url:` is given.
+- Decode legacy charsets as browsers do, keep the encoding of already decoded strings, and
+  fall back to UTF-8 for unusable declarations, some of which raised an error.
+- Match a pseudo-class after a class or ID, `:nth-child()` with an offset, and descendant
+  selectors that need a more distant ancestor.
+- Parse non-ASCII documents in linear time and evaluate selectors without reparsing them per node.
+- Stop penalizing article candidates whose class merely contains "ad", such as `reading`.
+
 ## 0.1.0 — 2026-09-21
 
 - Initial release.

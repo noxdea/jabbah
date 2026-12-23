@@ -29,7 +29,8 @@ and the Arabic *jabha*, “forehead.”
 
 - Document and fragment parsing with implicit element closing
 - Traversal, cloning, serialization, and common CSS selectors
-- UTF-8, BOM, and declared-charset decoding
+- All HTML named and numeric character references
+- UTF-8, BOM, and declared-charset decoding, with browser-compatible legacy charsets
 - Sanitization profiles for documents, feeds, and mail
 - Remote-image blocking and readability-style article extraction
 - No runtime dependencies or native extensions
@@ -57,7 +58,20 @@ puts document.to_html
 
 `Jabbah.parse` returns a `Jabbah::Document`. Use `Jabbah.fragment` for
 fragments without document wrappers. `#at` returns the first match and
-`#search` returns every match.
+`#search` returns every match. `#to_html` serializes a node, and
+`Node#inner_html` serializes only its children.
+
+Selectors combine type, `#id`, `.class`, and attribute tests with the
+descendant, `>`, `+`, and `~` combinators. The supported pseudo-classes are
+`:root`, `:empty`, `:first-child`, `:last-child`, `:only-child`,
+`:nth-child()`, `:nth-last-child()`, `:first-of-type`, `:last-of-type`,
+`:nth-of-type()`, `:not()`, `:is()`, and `:where()`. Unknown pseudo-classes and
+malformed selectors match nothing.
+
+Parsing follows the tokenizer and implied-end-tag rules of the HTML standard,
+with three deliberate gaps: it does not move misplaced table content, insert
+missing `tbody` elements, or rebuild misnested formatting elements. Elements
+nested more than 256 levels deep become siblings.
 
 ## Sanitization
 
@@ -72,7 +86,9 @@ puts "Blocked images: #{safe.blocked_count}"
 ```
 
 The `:docs`, `:feed`, and `:mail` profiles remove active elements and
-unsafe URLs. Remote images are blocked by default, with their original URL
+URLs whose scheme is not on the allowlist. Other unknown elements, such as
+`font`, are replaced by their sanitized content. Remote images are blocked by
+default, including relative ones that `base_url:` makes remote, with their URL
 retained in `data-blocked-src`; `cid:` images are preserved. Sanitization
 returns a clone, leaving the original document unchanged.
 

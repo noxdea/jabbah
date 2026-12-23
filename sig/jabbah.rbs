@@ -21,6 +21,7 @@ module Jabbah
     def []: (String | Symbol key) -> untyped
     def []=: (String | Symbol key, String? value) -> untyped
     def add_child: (Node child) -> Node
+    def prepend_child: (Node child) -> Node
     def remove: () -> Node
     def each: () { (Node) -> void } -> Array[Node]
     def ancestors: () -> Array[Node]
@@ -30,6 +31,7 @@ module Jabbah
     def text: () -> String
     def clone: () -> Node
     def to_html: (?indent: String?) -> String
+    def inner_html: () -> String
   end
 
   class Document
@@ -53,7 +55,7 @@ module Jabbah
   module Sanitize
     DEFAULT: Hash[Symbol, bool]
     PROFILES: Hash[Symbol, Hash[Symbol, bool]]
-    def self.clean: (Document | String document, ?profile: Symbol | Hash[Symbol, bool], ?allow: Hash[Symbol, bool], ?base_url: String?, ?on_blocked: Proc) -> Document
+    def self.clean: (Document | String document, ?profile: Symbol | Hash[Symbol, bool], ?allow: Hash[Symbol | String, bool], ?base_url: String?, ?on_blocked: Proc) -> Document
   end
 
   module Extract
