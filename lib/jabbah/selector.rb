@@ -1,241 +1,242 @@
 # frozen_string_literal: true
 
+require "strscan"
+
 module Jabbah
   module Selector
+    # One compound selector, linked to the step on the left of its combinator.
+    Step = Struct.new(:compound, :combinator, :previous)
+    Compound = Struct.new(:tag, :ids, :classes, :attributes, :pseudos)
+
+    COMBINATORS = {">" => :child, "+" => :next, "~" => :subsequent}.freeze
+    NTH_KEYWORDS = {"odd" => [2, 1], "even" => [2, 0]}.freeze
+    IDENTIFIER = /(?:[\w-]|[^\x00-\x7F]|\\\h{1,6}\s?|\\[^\n])+/
+    ATTRIBUTE = /\[\s*([^\s~|^$*!=\]]+)\s*(?:([~|^$*!]?=)\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^\]\s]*))\s*)?\]/m
+
     module_function
 
     def search(root, expression)
-      groups = split_groups(expression.to_s)
-      root.descendants.select { |node| node.element? && groups.any? { |group| matches?(node, group) } }
+      steps = Parser.new(expression).parse
+      matcher = Matcher.new
+      root.descendants.select { |node| node.element? && matcher.any?(node, steps) }
     end
 
-    def matches?(node, group)
-      parts = parse_group(group)
-      return false if parts.empty? || !simple_match?(node, parts[-1][0])
-
-      current = node
-      (parts.length - 2).downto(0) do |index|
-        simple, combinator = parts[index]
-        if combinator == :child
-          current = current.parent
-          return false unless current&.element? && simple_match?(current, simple)
-        else
-          current = current.ancestors.find { |ancestor| ancestor.element? && simple_match?(ancestor, simple) }
-          return false unless current
-        end
-      end
-      true
+    def first(root, expression)
+      steps = Parser.new(expression).parse
+      matcher = Matcher.new
+      root.descendants.find { |node| node.element? && matcher.any?(node, steps) }
     end
 
-    def split_groups(expression)
-      groups = []
-      start = 0
-      quote = nil
-      depth = 0
-      expression.each_char.with_index do |char, index|
-        if quote
-          quote = nil if char == quote
-        elsif ["\"", "'"].include?(char)
-          quote = char
-        elsif char == "[" || char == "("
-          depth += 1
-        elsif char == "]" || char == ")"
-          depth -= 1
-        elsif char == "," && depth.zero?
-          groups << expression[start...index].strip
-          start = index + 1
-        end
-      end
-      groups << expression[start..].to_s.strip
-      groups.reject(&:empty?)
-    end
-
-    def parse_group(group)
-      simples = []
-      combinators = []
-      buffer = +""
-      quote = nil
-      depth = 0
-      whitespace = false
-      flush = lambda do
-        next if buffer.strip.empty?
-
-        simples << parse_simple(buffer.strip)
-        buffer.clear
-        if simples.length > 1 && combinators.length < simples.length - 1
-          combinators << (whitespace ? :descendant : :child)
-        end
-        whitespace = false
+    class Parser
+      def initialize(expression)
+        @scanner = StringScanner.new(expression.to_s)
       end
 
-      group.each_char do |char|
-        if quote
-          buffer << char
-          quote = nil if char == quote
-        elsif ["\"", "'"].include?(char)
-          quote = char
-          buffer << char
-        elsif char == "[" || char == "("
-          depth += 1
-          buffer << char
-        elsif char == "]" || char == ")"
-          depth -= 1
-          buffer << char
-        elsif depth.zero? && char == ">"
-          flush.call
-          whitespace = false
-          combinators << :child if simples.length > combinators.length
-        elsif depth.zero? && char.match?(/\s/)
-          flush.call
-          whitespace = true
-        else
-          buffer << char
-        end
+      # Returns the last step of every group, or nothing if the selector is malformed.
+      def parse
+        steps = parse_groups
+        @scanner.eos? && steps ? steps : []
       end
-      flush.call
-      # The scanner above records explicit child combinators and implicit spaces;
-      # normalize the relation list to one relation per adjacent simple selector.
-      relations = group_relations(group, simples.length)
-      simples.each_with_index.map { |simple, index| [simple, relations[index]] }
-    end
 
-    def group_relations(group, count)
-      return [] if count < 2
+      private
 
-      relations = []
-      quote = nil
-      depth = 0
-      pending_space = false
-      group.each_char do |char|
-        if quote
-          quote = nil if char == quote
-        elsif ["\"", "'"].include?(char)
-          quote = char
-        elsif char == "[" || char == "("
-          depth += 1
-        elsif char == "]" || char == ")"
-          depth -= 1
-        elsif depth.zero? && char.match?(/\s/)
-          pending_space = true
-        elsif depth.zero? && char == ">"
-          relations << :child
-          pending_space = false
-        elsif depth.zero? && !char.match?(/\s/)
-          if pending_space && relations.length < count - 1
-            relations << :descendant unless relations.last == :child
+      def parse_groups
+        groups = []
+        loop do
+          @scanner.skip(/\s+/)
+          unless @scanner.eos? || @scanner.match?(/[,)]/)
+            groups << (parse_group || (return nil))
           end
-          pending_space = false
+          return groups unless @scanner.skip(/\s*,/)
         end
       end
-      relations.fill(:descendant, relations.length...count - 1)
-    end
 
-    def parse_simple(source)
-      result = {tag: nil, ids: [], classes: [], attrs: [], pseudos: []}
-      rest = source.dup
-      if (tag = rest[/\A(?:[A-Za-z][\w-]*|\*)/])
-        result[:tag] = tag.downcase unless tag == "*"
-        rest = rest[tag.length..]
-      end
-      until rest.empty?
-        case rest[0]
-        when "#", "."
-          marker = rest[0]
-          match = rest[1..].match(/\A[\w:-]+/)
-          break unless match
-          result[marker == "#" ? :ids : :classes] << match[0]
-          rest = rest[match[0].length + 1..]
-        when "["
-          finish = matching_bracket(rest, "[", "]")
-          break unless finish
-          content = rest[1...finish].strip
-          if (match = content.match(/\A([^\s~|^$*!=]+)\s*(?:(\^=|\$=|\*=|~=|\|=|!=|=)\s*["']?(.*?)["']?)?\z/))
-            result[:attrs] << [match[1].downcase, match[2], match[3]&.strip]
+      def parse_group
+        step = nil
+        combinator = nil
+        loop do
+          compound = parse_compound
+          return unless compound
+
+          step = Step.new(compound, combinator, step)
+          if (token = @scanner.scan(/\s*[>+~]\s*/))
+            combinator = COMBINATORS.fetch(token.strip)
+          else
+            @scanner.skip(/\s+/)
+            return step if @scanner.eos? || @scanner.match?(/[,)]/)
+
+            combinator = :descendant
           end
-          rest = rest[(finish + 1)..]
-        when ":"
-          match = rest.match(/\A:([\w-]+)(?:\((.*?)\))?/)
-          break unless match
-          result[:pseudos] << [match[1].downcase, match[2]]
-          rest = rest[match[0].length..]
+        end
+      end
+
+      def parse_compound
+        start = @scanner.pos
+        compound = Compound.new(@scanner.skip(/\*/) ? nil : @scanner.scan(IDENTIFIER)&.downcase, [], [], [], [])
+        loop do
+          if (marker = @scanner.scan(/[#.]/))
+            return unless (name = @scanner.scan(IDENTIFIER))
+
+            (marker == "#" ? compound.ids : compound.classes) << unescape(name)
+          elsif @scanner.scan(ATTRIBUTE)
+            value = @scanner[3] || @scanner[4] || @scanner[5]
+            compound.attributes << [@scanner[1].downcase, @scanner[2], value && unescape(value)]
+          elsif @scanner.skip(/:/)
+            return unless (pseudo = parse_pseudo)
+
+            compound.pseudos << pseudo
+          else
+            return @scanner.pos == start ? nil : compound
+          end
+        end
+      end
+
+      def parse_pseudo
+        return unless (name = @scanner.scan(/:?[\w-]+/)&.downcase)
+        return [name, nil] unless @scanner.skip(/\(/)
+
+        argument = if %w[not is where].include?(name)
+                     parse_groups || return
+                   else
+                     parse_nth(@scanner.scan(/[^)]*/))
+                   end
+        [name, argument] if @scanner.skip(/\)/)
+      end
+
+      def parse_nth(source)
+        value = source.strip.downcase
+        return NTH_KEYWORDS[value] if NTH_KEYWORDS.key?(value)
+        return [0, value.to_i] if value.match?(/\A[+-]?\d+\z/)
+        return unless (match = value.match(/\A([+-]?)(\d*)n(?:\s*([+-])\s*(\d+))?\z/))
+
+        coefficient = match[2].empty? ? 1 : match[2].to_i
+        [match[1] == "-" ? -coefficient : coefficient, "#{match[3]}#{match[4]}".to_i]
+      end
+
+      def unescape(text)
+        text.gsub(/\\(?:(\h{1,6})\s?|(.))/m) { $1 ? Entities.numeric($1, 16) : $2 }
+      end
+    end
+
+    # Caches sibling positions and partial matches for the duration of one search.
+    class Matcher
+      Siblings = Struct.new(:nodes, :positions)
+
+      def initialize
+        @matches = {}.compare_by_identity
+        @siblings = {}.compare_by_identity
+        @types = {}.compare_by_identity
+        @first_matches = {}.compare_by_identity
+      end
+
+      def any?(node, steps)
+        steps.any? { |step| match?(node, step) }
+      end
+
+      private
+
+      def match?(node, step)
+        return false unless node&.element? && compound_match?(node, step.compound)
+        return true unless step.previous
+
+        matches = (@matches[step] ||= {}.compare_by_identity)
+        matches.fetch(node) { matches[node] = related?(node, step.combinator, step.previous) }
+      end
+
+      def related?(node, combinator, step)
+        case combinator
+        when :child then match?(node.parent, step)
+        when :next then !index(node).zero? && match?(siblings(node).nodes[index(node) - 1], step)
+        when :subsequent
+          first = first_match(node, step)
+          !first.nil? && first < index(node)
         else
-          rest = rest[1..]
+          ancestor = node.parent
+          ancestor = ancestor.parent until ancestor.nil? || match?(ancestor, step)
+          !ancestor.nil?
         end
       end
-      result
-    end
 
-    def matching_bracket(text, opening, closing)
-      depth = 0
-      quote = nil
-      text.each_char.with_index do |char, index|
-        if quote
-          quote = nil if char == quote
-        elsif ["\"", "'"].include?(char)
-          quote = char
-        elsif char == opening
-          depth += 1
-        elsif char == closing
-          depth -= 1
-          return index if depth.zero?
+      def siblings(node)
+        @siblings[node.parent || node] ||= begin
+          nodes = (node.parent&.children || [node]).select(&:element?)
+          Siblings.new(nodes, positions(nodes))
         end
       end
-      nil
-    end
 
-    def simple_match?(node, simple)
-      return false unless node.element?
-      return false if simple[:tag] && node.name != simple[:tag]
-      return false unless simple[:ids].all? { |id| node["id"] == id }
-      classes = node["class"].to_s.split
-      return false unless simple[:classes].all? { |name| classes.include?(name) }
-      return false unless simple[:attrs].all? { |attribute| attribute_match?(node, attribute) }
-      simple[:pseudos].all? { |pseudo, value| pseudo_match?(node, pseudo, value) }
-    end
-
-    def attribute_match?(node, (name, operator, expected))
-      actual = node[name]
-      return !actual.nil? if operator.nil?
-      return false if actual.nil?
-
-      case operator
-      when "=" then actual == expected
-      when "!=" then actual != expected
-      when "^=" then actual.start_with?(expected.to_s)
-      when "$=" then actual.end_with?(expected.to_s)
-      when "*=" then actual.include?(expected.to_s)
-      when "~=" then actual.split.include?(expected.to_s)
-      when "|=" then actual == expected || actual.start_with?("#{expected}-")
-      else false
+      def positions(nodes)
+        nodes.each_with_index.with_object({}.compare_by_identity) { |(node, index), result| result[node] = index }
       end
-    end
 
-    def pseudo_match?(node, pseudo, value)
-      siblings = node.parent&.children&.select(&:element?) || []
-      index = siblings.index(node)
-      case pseudo
-      when "first-child" then index == 0
-      when "last-child" then index == siblings.length - 1
-      when "only-child" then siblings.length == 1
-      when "root" then node.name == "html"
-      when "empty" then node.children.none? { |child| child.element? || (child.text? && !child.data.empty?) }
-      when "nth-child" then nth?(index.to_i + 1, value)
-      when "not" then !simple_match?(node, parse_simple(value.to_s))
-      else false
-      end
-    end
+      def index(node) = siblings(node).positions[node]
 
-    def nth?(index, expression)
-      value = expression.to_s.strip.downcase
-      return index == value.to_i if value.match?(/\A\d+\z/)
-      return index.odd? if value == "odd"
-      return index.even? if value == "even"
-      if (match = value.match(/\A([+-]?\d*)n(?:\s*([+-])\s*(\d+))?\z/))
-        coefficient = match[1].empty? || match[1] == "+" ? 1 : match[1] == "-" ? -1 : match[1].to_i
-        offset = match[3].to_i * (match[2] == "-" ? -1 : 1)
-        return (index - offset) * coefficient >= 0 && (index - offset) % coefficient.zero?
+      def siblings_of_type(node)
+        types = (@types[node.parent || node] ||= {})
+        types[node.name] ||= begin
+          nodes = siblings(node).nodes.select { |sibling| sibling.name == node.name }
+          Siblings.new(nodes, positions(nodes))
+        end
       end
-      false
+
+      def first_match(node, step)
+        cache = (@first_matches[step] ||= {}.compare_by_identity)
+        cache.fetch(node.parent) { cache[node.parent] = siblings(node).nodes.index { |sibling| match?(sibling, step) } }
+      end
+
+      def compound_match?(node, compound)
+        return false if compound.tag && node.name != compound.tag
+        return false unless compound.ids.all? { |id| node["id"] == id }
+        return false unless compound.classes.empty? || (compound.classes - node["class"].to_s.split).empty?
+
+        compound.attributes.all? { |attribute| attribute_match?(node, attribute) } &&
+          compound.pseudos.all? { |name, argument| pseudo_match?(node, name, argument) }
+      end
+
+      def attribute_match?(node, (name, operator, expected))
+        actual = node[name]
+        return !actual.nil? if operator.nil?
+        return false if actual.nil?
+
+        case operator
+        when "=" then actual == expected
+        when "!=" then actual != expected
+        when "^=" then !expected.empty? && actual.start_with?(expected)
+        when "$=" then !expected.empty? && actual.end_with?(expected)
+        when "*=" then !expected.empty? && actual.include?(expected)
+        when "~=" then actual.split.include?(expected)
+        when "|=" then actual == expected || actual.start_with?("#{expected}-")
+        else false
+        end
+      end
+
+      def pseudo_match?(node, name, argument)
+        case name
+        when "root" then node.name == "html"
+        when "empty" then node.children.none? { |child| child.element? || (child.text? && !child.data.empty?) }
+        when "first-child" then from_start?(node, siblings(node), [0, 1])
+        when "last-child" then from_end?(node, siblings(node), [0, 1])
+        when "only-child" then siblings(node).nodes.length == 1
+        when "nth-child" then from_start?(node, siblings(node), argument)
+        when "nth-last-child" then from_end?(node, siblings(node), argument)
+        when "first-of-type" then from_start?(node, siblings_of_type(node), [0, 1])
+        when "last-of-type" then from_end?(node, siblings_of_type(node), [0, 1])
+        when "nth-of-type" then from_start?(node, siblings_of_type(node), argument)
+        when "not" then !argument.nil? && !any?(node, argument)
+        when "is", "where" then !argument.nil? && any?(node, argument)
+        else false
+        end
+      end
+
+      def from_start?(node, siblings, nth) = nth?(siblings.positions[node] + 1, nth)
+      def from_end?(node, siblings, nth) = nth?(siblings.nodes.length - siblings.positions[node], nth)
+
+      def nth?(position, argument)
+        step, offset = argument
+        return false unless step
+        return position == offset if step.zero?
+
+        ((position - offset) % step).zero? && (position - offset) / step >= 0
+      end
     end
   end
 end

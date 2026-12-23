@@ -1,0 +1,70 @@
+# frozen_string_literal: true
+
+require_relative "test_helper"
+
+class SelectorTest < Minitest::Test
+  DOCUMENT = Jabbah.fragment(<<~HTML)
+    <main>
+      <div class="a lead"><ul><li id="x" title="a, b]">1</li><li>2</li><li>3</li></ul></div>
+      <h1 class="日本">h</h1><p>p</p><p data-x="">q</p>
+      <ul><li><div><ul><li class="deep md:w">5</li></ul></div></li></ul>
+    </main>
+  HTML
+
+  def select(selector) = DOCUMENT.search(selector).map { |node| node.text.strip }
+
+  def test_pseudo_classes_follow_classes_and_ids
+    assert_equal ["123"], select(".lead:first-child")
+    assert_equal ["1"], select("#x:not(.y)")
+  end
+
+  def test_sibling_combinators
+    assert_equal ["p"], select("h1 + p")
+    assert_equal ["p", "q"], select("h1 ~ p")
+    assert_empty select("p ~ h1")
+  end
+
+  def test_descendants_try_every_ancestor
+    assert_equal ["5"], select("main > ul li.deep")
+    assert_equal ["1", "2", "3"], select("main > .lead li")
+  end
+
+  def test_nth_expressions
+    assert_equal ["2"], select(".lead li:nth-child(0n+2)")
+    assert_equal ["1", "3"], select(".lead li:nth-child(2n+1)")
+    assert_equal ["1", "2"], select(".lead li:nth-child(-n+2)")
+    assert_equal ["2", "3"], select(".lead li:nth-last-child(-n + 2)")
+  end
+
+  def test_positions_among_the_same_type
+    assert_equal ["p"], select("p:first-of-type")
+    assert_equal ["q"], select("p:last-of-type")
+    assert_equal ["q"], select("p:nth-of-type(2)")
+  end
+
+  def test_selector_lists_inside_is_and_not
+    assert_equal ["2"], select(".lead li:not(#x, :last-child)")
+    assert_equal ["h", "p", "q"], select("main > :is(h1, p)")
+    assert_equal ["p", "q"], select("p:not(div > p)")
+  end
+
+  def test_non_ascii_escaped_and_quoted_names
+    assert_equal ["h"], select(".日本")
+    assert_equal ["5"], select('.md\:w')
+    assert_equal ["1"], select('li[title="a, b]"]')
+  end
+
+  def test_empty_attribute_operands_match_nothing
+    assert_equal ["q"], select("[data-x='']")
+    assert_empty select("[data-x^='']")
+  end
+
+  def test_malformed_selectors_match_nothing
+    ["", ">", "p >", "p:not(", "p[", "p!", ".", "p::before"].each { |selector| assert_empty select(selector), selector }
+  end
+
+  def test_at_returns_the_first_match
+    assert_equal "2", DOCUMENT.at("li + li").text
+    assert_nil DOCUMENT.at("table")
+  end
+end
