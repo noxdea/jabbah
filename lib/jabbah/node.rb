@@ -5,6 +5,10 @@ require "cgi/escape"
 module Jabbah
   class Node
     VOID_ELEMENTS = %w[area base br col embed hr img input link meta param source track wbr].freeze
+    # HTML parsers drop the first newline inside these.
+    NEWLINE_ELEMENTS = %w[listing pre textarea].freeze
+    # HTML parsers do not decode character references inside these.
+    RAW_TEXT_ELEMENTS = %w[iframe noembed noframes script style xmp].freeze
 
     attr_accessor :parent
     attr_reader :type, :name, :attributes, :children, :data
@@ -107,28 +111,43 @@ module Jabbah
     end
 
     def to_html(indent: nil, level: 0)
+      return serialize(+"") unless indent && children.any?(&:element?) && !NEWLINE_ELEMENTS.include?(name)
+
+      if type == :document
+        return children.map { |child| "#{indent * level}#{child.to_html(indent: indent, level: level)}" }.join("\n")
+      end
+
+      body = children.map { |child| "#{indent * (level + 1)}#{child.to_html(indent: indent, level: level + 1)}" }.join("\n")
+      "<#{name}#{render_attributes}>\n#{body}\n#{indent * level}</#{name}>"
+    end
+
+    def inner_html
+      children.each_with_object(+"") { |child, buffer| child.serialize(buffer) }
+    end
+
+    protected
+
+    def serialize(buffer)
       case type
       when :document
-        return render_children(nil, level) unless indent
-
-        children.map { |child| "#{indent * level}#{child.to_html(indent: indent, level: level)}" }.join("\n")
+        children.each { |child| child.serialize(buffer) }
       when :text
-        CGI.escapeHTML(data.to_s)
+        raw = parent&.element? && RAW_TEXT_ELEMENTS.include?(parent.name)
+        buffer << (raw ? data.to_s : CGI.escapeHTML(data.to_s))
       when :comment
-        "<!--#{data}-->"
+        buffer << "<!--" << data.to_s << "-->"
       when :doctype
-        "<!DOCTYPE #{data || "html"}>"
+        buffer << "<!DOCTYPE " << (data || "html") << ">"
       when :element
-        opening = "<#{name}#{render_attributes}>"
-        return opening if VOID_ELEMENTS.include?(name)
-        closing = "</#{name}>"
-        return "#{opening}#{render_children(nil, level)}#{closing}" unless indent
-        return "#{opening}#{closing}" if children.empty?
-        return "#{opening}#{render_children(nil, level)}#{closing}" if children.none?(&:element?)
+        buffer << "<" << name << render_attributes << ">"
+        return buffer if VOID_ELEMENTS.include?(name)
 
-        body = children.map { |child| "#{indent * (level + 1)}#{child.to_html(indent: indent, level: level + 1)}" }.join("\n")
-        "#{opening}\n#{body}\n#{indent * level}#{closing}"
+        first = children.first
+        buffer << "\n" if first&.text? && NEWLINE_ELEMENTS.include?(name) && first.data.to_s.start_with?("\n")
+        children.each { |child| child.serialize(buffer) }
+        buffer << "</" << name << ">"
       end
+      buffer
     end
 
     private
@@ -137,10 +156,6 @@ module Jabbah
       attributes.map do |key, value|
         value.nil? ? " #{key}" : " #{key}=\"#{CGI.escapeHTML(value.to_s)}\""
       end.join
-    end
-
-    def render_children(indent, level)
-      children.map { |child| child.to_html(indent: indent, level: level) }.join
     end
   end
 end

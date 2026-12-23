@@ -1,0 +1,97 @@
+# frozen_string_literal: true
+
+require_relative "test_helper"
+
+class ParserTest < Minitest::Test
+  def assert_fragment(expected, input)
+    assert_equal expected, Jabbah.fragment(input).to_html
+  end
+
+  def test_nested_lists_and_tables_stay_nested
+    list = "<ul><li>A<ul><li>B</li></ul></li><li>C</li></ul>"
+    assert_fragment list, list
+    assert_fragment "<table><tr><td><table><tr><td>x</td></tr></table></td><td>y</td></tr></table>",
+      "<table><tr><td><table><tr><td>x</table><td>y</table>"
+  end
+
+  def test_table_sections_and_options_close_implicitly
+    assert_fragment "<table><thead><tr><th>h</th></tr></thead><tbody><tr><td>d</td></tr></tbody></table>",
+      "<table><thead><tr><th>h<tbody><tr><td>d</table>"
+    assert_fragment "<select><option>a</option><optgroup><option>b</option></optgroup></select>",
+      "<select><option>a<optgroup><option>b</select>"
+  end
+
+  def test_end_tags_do_not_escape_their_table_cell
+    assert_fragment "<div><table><tr><td>ab</td><td>c</td></tr></table></div>",
+      "<div><table><tr><td>a</div>b<td>c</table></div>"
+  end
+
+  def test_attribute_values_keep_angle_brackets_and_trailing_slashes
+    assert_fragment '<a title="x&gt;y" href="/z">k</a>', '<a title="x>y" href=/z>k</a>'
+    assert_fragment '<a href="http://x.test/">l</a>', "<a href=http://x.test/>l</a>"
+    assert_fragment '<img src="x" alt="y">', '<img/src="x"alt=y>'
+  end
+
+  def test_named_and_numeric_character_references
+    assert_equal "\u00A0©é – \uFFFD &x ¬it; < ≂̸ &zzz;",
+      Jabbah.fragment("&nbsp;&copy;&eacute; &#150; &#x110000; &ampx &notit; &lt &NotEqualTilde; &zzz;").text
+    assert_equal "\uFFFD", Jabbah.fragment("&##{"9" * 100_000};").text.delete("&#")
+  end
+
+  def test_query_strings_are_not_decoded_as_references
+    assert_equal "?a=1&copy=2&b&lt=3", Jabbah.fragment('<a href="?a=1&copy=2&amp;b&lt=3">').at("a")["href"]
+  end
+
+  def test_markup_declarations_and_stray_delimiters
+    assert_fragment "a<!--[if !mso]-->b<!--[endif]-->c", "a<![if !mso]>b<![endif]>c"
+    assert_fragment "a<!---->b", "a<!-->b"
+    assert_fragment "a<!--x-->b", "a<!--x--!>b"
+    assert_fragment "a &lt; b", "a < </>b"
+    assert_fragment "a<br>b", "a</br>b"
+  end
+
+  def test_input_ending_inside_a_tag_drops_the_tag
+    assert_fragment "<p>see </p>", '<p>see <a href="https://exa'
+  end
+
+  def test_raw_text_round_trips_without_escaping
+    source = "<style>a > b { content: '&amp;' }</style><script>if (a < b) {}</script>"
+    assert_fragment source, source
+  end
+
+  def test_title_and_textarea_contain_only_text
+    document = Jabbah.fragment("<title>a <b> &amp; c</title><textarea>\n\n<p></textarea>")
+
+    assert_equal "a <b> & c", document.at("title").text
+    assert_equal "\n<p>", document.at("textarea").text
+    assert_equal document.text, Jabbah.fragment(document.to_html).text
+  end
+
+  def test_head_and_body_tags_are_optional_and_merged
+    assert_equal '<html><head><title>T</title></head><body class="q">b</body></html>',
+      Jabbah.parse("<html><head><title>T</title><body class=q>b</body></html>").to_html
+    assert_equal '<html lang="en"><head></head><body id="a" class="c">xyz<p>after</p></body></html>',
+      Jabbah.parse("<html lang=en>x<body id=a>y<body id=b class=c>z</body></html><p>after").to_html
+  end
+
+  def test_newlines_are_normalized
+    assert_equal "a\nb\nc", Jabbah.fragment("a\r\nb\rc").text
+  end
+
+  def test_pathological_nesting_is_bounded
+    document = Jabbah.parse("#{"<div>" * 20_000}x")
+
+    assert_equal "x", document.text
+    assert_equal 20_000, document.search("div").length
+    assert_equal "x", Thread.new { Jabbah::Sanitize.clean(document).clone.text }.value
+  end
+
+  def test_inner_html_excludes_the_element_itself
+    assert_equal "a <b>c</b>", Jabbah.fragment("<p>a <b>c</b></p>").at("p").inner_html
+  end
+
+  def test_indentation_leaves_preformatted_text_alone
+    assert_equal "<div>\n  <pre>a <b>c</b>\n</pre>\n</div>",
+      Jabbah.fragment("<div><pre>a <b>c</b>\n</pre></div>").to_html(indent: "  ")
+  end
+end

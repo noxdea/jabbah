@@ -1,230 +1,286 @@
 # frozen_string_literal: true
 
-require "cgi/escape"
+require "strscan"
+require_relative "entities"
 
 module Jabbah
+  # A tolerant subset of the WHATWG tree construction rules. It does not foster-parent
+  # table content, insert implied tbody elements, or rebuild misnested formatting.
   class Parser
-    BLOCK_ELEMENTS = %w[address article aside blockquote div dl fieldset footer form h1 h2 h3 h4 h5 h6 header hr main nav ol p pre section table ul].freeze
-    RAW_ELEMENTS = %w[script style].freeze
+    # Deeper elements become siblings, so that recursive tree walks fit in a thread stack.
+    MAX_DEPTH = 256
+    HEADINGS = %w[h1 h2 h3 h4 h5 h6].freeze
+    P_CLOSERS = (HEADINGS + %w[address article aside blockquote center dd details dialog dir div dl dt fieldset figcaption figure
+      footer form header hgroup hr li main menu nav ol p pre search section summary table ul xmp]).to_set.freeze
+    RAW_ELEMENTS = %w[iframe noembed noframes script style xmp].freeze
+    RCDATA_ELEMENTS = %w[textarea title].freeze
+    RAW_ENDS = (RAW_ELEMENTS + RCDATA_ELEMENTS).to_h { |name| [name, %r{(?=</#{name}[ \t\n\f/>])}i] }.freeze
+    HEAD_ELEMENTS = %w[base basefont bgsound link meta noframes noscript script style template title].freeze
+    DOCUMENT_ELEMENTS = %w[body head html].freeze
+
+    SCOPE = %w[applet caption html marquee object table td template th].to_set.freeze
+    BUTTON_SCOPE = (SCOPE + %w[button]).freeze
+    LIST_SCOPE = (SCOPE + %w[dir menu ol ul]).freeze
+    TABLE_SCOPE = %w[html table template].to_set.freeze
+    ROW_GROUPS = %w[caption colgroup tbody tfoot thead].freeze
+    TABLE_PARTS = (ROW_GROUPS + %w[table td th tr]).freeze
+
+    # Start tag => [open elements it implicitly closes, elements that shield them].
+    IMPLIED_ENDS = {
+      "li" => [%w[li], LIST_SCOPE],
+      "dt" => [%w[dt dd], SCOPE + %w[dl]], "dd" => [%w[dt dd], SCOPE + %w[dl]],
+      "td" => [%w[td th], TABLE_SCOPE], "th" => [%w[td th], TABLE_SCOPE],
+      "tr" => [%w[tr caption colgroup], TABLE_SCOPE],
+      **ROW_GROUPS.to_h { |name| [name, [ROW_GROUPS, TABLE_SCOPE]] },
+      "option" => [%w[option], SCOPE + %w[select]], "optgroup" => [%w[optgroup option], SCOPE + %w[select]],
+      "rp" => [%w[rp rt], SCOPE + %w[ruby]], "rt" => [%w[rp rt], SCOPE + %w[ruby]]
+    }.freeze
 
     def initialize(source, fragment:, context: "div")
-      @source = source.to_s.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)
+      text = source.to_s.encode(Encoding::UTF_8, invalid: :replace, undef: :replace).scrub
+      text = text.gsub(/\r\n?/, "\n") if text.include?("\r")
+      text = text.delete("\0") if text.include?("\0")
+      @scanner = StringScanner.new(text)
       @fragment = fragment
       @context = context.to_s.downcase
       @document = Node.new(:document)
       @stack = [@document]
-      @index = 0
+      @open_counts = Hash.new(0)
+      @phase = fragment ? :body : :initial
     end
 
     def parse
       scan
-      normalize_document unless @fragment
+      open_body unless @phase == :body
       Document.new(@document)
     end
 
     private
 
     def scan
-      while @index < @source.length
-        if @source[@index] != "<"
-          add_text(read_text)
-        elsif @source[@index, 4] == "<!--"
-          add_comment
-        elsif @source[@index, 9].to_s.downcase == "<!doctype"
-          add_doctype
-        elsif @source[@index, 9] == "<![CDATA["
-          add_cdata
-        elsif @source[@index, 2] == "</"
-          close_tag
-        elsif @source[@index, 2] == "<?"
-          skip_processing_instruction
-        else
+      until @scanner.eos?
+        if (text = @scanner.scan(/[^<]+/))
+          add_text(Entities.decode(text))
+        elsif @scanner.skip(/<(?=[a-z])/i)
           add_tag
+        elsif @scanner.skip(%r{</(?=[a-z])}i)
+          close_tag
+        elsif @scanner.skip(/<!--/)
+          add_comment(read_comment)
+        elsif (doctype = @scanner.scan(/<!doctype[^>]*>?/i))
+          add_doctype(doctype[9..].delete_suffix(">").strip)
+        elsif @scanner.skip(/<!\[CDATA\[/)
+          add_text(read_until(/\]\]>/))
+        elsif !@scanner.skip(%r{</>|<\?[^>]*>?})
+          if @scanner.skip(%r{<!|</(?!\z)})
+            add_comment(read_until(/>/))
+          else
+            add_text(@scanner.getch)
+          end
         end
       end
     end
 
-    def read_text
-      finish = @source.index("<", @index) || @source.length
-      text = @source[@index...finish]
-      @index = finish
-      CGI.unescapeHTML(text)
+    def read_until(terminator)
+      if (text = @scanner.scan_until(terminator))
+        text.byteslice(0, text.bytesize - @scanner.matched_size)
+      else
+        rest = @scanner.rest
+        @scanner.terminate
+        rest
+      end
+    end
+
+    def read_comment
+      @scanner.skip(/-?>/) ? "" : read_until(/--!?>/)
     end
 
     def add_text(text)
       return if text.empty?
 
-      current = @stack.last
-      if current.children.last&.text?
-        current.children.last.data << text
+      unless @phase == :body
+        if !text.match?(/[^ \t\n\f]/)
+          return if @phase == :initial
+        elsif !in_template?
+          open_body
+        end
+      end
+      append_text(@stack.last, text)
+    end
+
+    def append_text(node, text)
+      if node.children.last&.text?
+        node.children.last.data << text
       else
-        current.add_child(Node.new(:text, data: text))
+        node.add_child(Node.new(:text, data: +text))
       end
     end
 
-    def add_comment
-      finish = @source.index("-->", @index + 4)
-      finish ||= @source.length
-      data = @source[(@index + 4)...finish]
+    def add_comment(data)
       @stack.last.add_child(Node.new(:comment, data: data))
-      @index = [finish + 3, @source.length].min
     end
 
-    def add_doctype
-      finish = @source.index(">", @index + 2) || @source.length - 1
-      raw = @source[(@index + 2)...finish].strip
-      raw = raw.sub(/^doctype\s*/i, "")
-      @document.add_child(Node.new(:doctype, data: raw.empty? ? "html" : raw))
-      @index = finish + 1
-    end
+    def add_doctype(data)
+      return unless @fragment || (@phase == :initial && @document.children.none? { |node| node.type == :doctype })
 
-    def add_cdata
-      finish = @source.index("]]>", @index + 9)
-      finish ||= @source.length
-      add_text(@source[(@index + 9)...finish])
-      @index = [finish + 3, @source.length].min
-    end
-
-    def skip_processing_instruction
-      finish = @source.index(">", @index + 2) || @source.length - 1
-      @index = finish + 1
+      @document.add_child(Node.new(:doctype, data: data.empty? ? "html" : data))
     end
 
     def close_tag
-      match = @source[(@index + 2)..].match(/\A\s*([A-Za-z][\w:-]*)[^>]*>/)
-      unless match
-        add_text("<")
-        @index += 1
-        return
+      name = read_name
+      return unless read_attributes
+      return insert("br", {}) if name == "br"
+
+      if name == "p"
+        close_until([name], BUTTON_SCOPE)
+      elsif name == "li"
+        close_until([name], LIST_SCOPE)
+      elsif HEADINGS.include?(name)
+        close_until(HEADINGS, SCOPE)
+      else
+        close_until([name], TABLE_PARTS.include?(name) ? TABLE_SCOPE : SCOPE)
       end
-      name = match[1].downcase
-      @index += match[0].length + 2
-      position = @stack.rindex { |node| node.element? && node.name == name }
-      @stack.slice!(position..-1) if position && position.positive?
     end
 
     def add_tag
-      match = @source[(@index + 1)..].match(/\A\s*([A-Za-z][\w:-]*)(.*?)(\/?)>/m)
-      unless match
-        add_text("<")
-        @index += 1
-        return
-      end
-      name = match[1].downcase
-      attributes = parse_attributes(match[2])
-      explicit_close = !match[3].empty?
-      close_open_elements(name)
-      node = Node.new(:element, name: name, attributes: attributes)
-      @stack.last.add_child(node)
-      @index += match[0].length + 1
-      return if explicit_close || Node::VOID_ELEMENTS.include?(name)
+      name = read_name
+      attributes, self_closing = read_attributes
+      return unless attributes
+      return merge_document_element(name, attributes) if !@fragment && DOCUMENT_ELEMENTS.include?(name)
 
-      if RAW_ELEMENTS.include?(name)
+      close_implied(name) if @phase == :body
+      node = insert(name, attributes)
+      return if self_closing || Node::VOID_ELEMENTS.include?(name)
+
+      @scanner.skip(/\n/) if Node::NEWLINE_ELEMENTS.include?(name)
+      if RAW_ENDS.key?(name)
+        read_raw_text(node)
+      elsif @stack.length < MAX_DEPTH
         @stack << node
-        end_tag = @source.downcase.index("</#{name}", @index)
-        if end_tag
-          add_text(@source[@index...end_tag])
-          @index = end_tag
-          close_tag
-        else
-          add_text(@source[@index..])
-          @index = @source.length
-        end
-      else
-        @stack << node
+        @open_counts[name] += 1
       end
     end
 
-    def parse_attributes(source)
+    def insert(name, attributes)
+      if @phase != :body && !in_template?
+        HEAD_ELEMENTS.include?(name) ? open_head : open_body
+      end
+      @stack.last.add_child(Node.new(:element, name: name, attributes: attributes))
+    end
+
+    def read_raw_text(node)
+      text = @scanner.scan_until(RAW_ENDS.fetch(node.name))
+      unless text
+        text = @scanner.rest
+        @scanner.terminate
+      end
+      text = Entities.decode(text) if RCDATA_ELEMENTS.include?(node.name)
+      append_text(node, text) unless text.empty?
+      return if @scanner.eos?
+
+      @scanner.skip(%r{</[a-z]+}i)
+      read_attributes
+    end
+
+    def read_name
+      @scanner.scan(%r{[^ \t\n\f/>]+}).downcase
+    end
+
+    # Returns nil when the input ends inside the tag, which discards the tag.
+    def read_attributes
       attributes = {}
-      index = 0
-      while index < source.length
-        index += 1 while index < source.length && source[index] =~ /\s/
-        break if index >= source.length
-        name_match = source[index..].match(/\A([^\s=\/>]+)/)
-        break unless name_match
-        name = name_match[1].downcase
-        index += name_match[0].length
-        index += 1 while index < source.length && source[index] =~ /\s/
-        value = nil
-        if source[index] == "="
-          index += 1
-          index += 1 while index < source.length && source[index] =~ /\s/
-          if ["\"", "'"].include?(source[index])
-            quote = source[index]
-            index += 1
-            finish = source.index(quote, index) || source.length
-            value = source[index...finish]
-            index = [finish + 1, source.length].min
-          else
-            finish = source[index..].index(/\s/) || (source.length - index)
-            value = source[index, finish]
-            index += finish
-          end
-        end
-        attributes[name] ||= value.nil? ? "" : CGI.unescapeHTML(value)
+      until @scanner.eos?
+        return [attributes, true] if @scanner.skip(%r{[ \t\n\f/]*/>})
+        return [attributes, false] if @scanner.skip(%r{[ \t\n\f/]*>})
+
+        @scanner.skip(%r{[ \t\n\f/]+})
+        next unless (name = @scanner.scan(%r{[^ \t\n\f/>][^ \t\n\f/>=]*}))
+
+        name = name.downcase
+        value = @scanner.skip(/[ \t\n\f]*=[ \t\n\f]*/) ? read_value : ""
+        attributes[name] = Entities.decode(value, attribute: true) unless attributes.key?(name)
       end
-      attributes
+      nil
     end
 
-    def close_open_elements(name)
-      current = @stack.last
-      return unless current.element?
-
-      if name == "li"
-        close_until("li")
-      elsif %w[dt dd].include?(name)
-        close_until("dt", "dd")
-      elsif %w[tr].include?(name)
-        close_until("tr")
-      elsif %w[td th].include?(name)
-        close_until("td", "th")
-      elsif name == "option"
-        close_until("option")
-      elsif @stack.any? { |node| node.element? && node.name == "p" } && (BLOCK_ELEMENTS.include?(name) || name == "p")
-        close_until("p")
-      elsif current.name == "a" && name == "a"
-        close_until("a")
+    def read_value
+      if (quoted = @scanner.scan(/"[^"]*"|'[^']*'/))
+        quoted.byteslice(1, quoted.bytesize - 2)
+      elsif @scanner.match?(/["']/)
+        @scanner.terminate
+        ""
+      else
+        @scanner.scan(/[^ \t\n\f>]+/) || ""
       end
     end
 
-    def close_until(*names)
-      position = @stack.rindex { |node| node.element? && names.include?(node.name) }
-      @stack.slice!(position..-1) if position && position.positive?
+    def close_implied(name)
+      close_until(%w[p], BUTTON_SCOPE) if P_CLOSERS.include?(name)
+      targets, shields = IMPLIED_ENDS[name]
+      if targets
+        close_until(targets, shields)
+      elsif @stack.last.name == name && name == "a" || HEADINGS.include?(name) && HEADINGS.include?(@stack.last.name)
+        pop_to(@stack.length - 1)
+      end
     end
 
-    def normalize_document
-      html = @document.children.find { |node| node.element? && node.name == "html" }
-      unless html
-        html = Node.new(:element, name: "html")
-        original = @document.children.reject { |node| node.type == :doctype }
-        original.each(&:remove)
-        @document.add_child(html)
-        original.each { |node| html.add_child(node) }
-      end
-      head = html.children.find { |node| node.element? && node.name == "head" }
-      body = html.children.find { |node| node.element? && node.name == "body" }
-      unless head
-        head = Node.new(:element, name: "head")
-        html.prepend_child(head)
-      end
-      unless body
-        body = Node.new(:element, name: "body")
-        html.add_child(body)
-      end
-      # HTML5 places title/meta/link before body; move only obvious head content.
-      html.children.reject { |node| node.equal?(head) || node.equal?(body) }.each do |node|
-        next unless node.element? && %w[base link meta title style].include?(node.name)
+    def close_until(names, shields)
+      return if names.none? { |name| @open_counts[name].positive? }
 
-        node.remove
-        head.add_child(node)
-      end
-      html.children.reject { |node| node.equal?(head) || node.equal?(body) }.each do |node|
-        next if node.parent.equal?(body)
+      floor = @fragment || @phase == :initial ? 1 : 3
+      position = @stack.length - 1
+      while position >= floor
+        name = @stack[position].name
+        return pop_to(position) if names.include?(name)
+        return if shields.include?(name)
 
-        node.remove
-        body.add_child(node)
+        position -= 1
       end
+    end
+
+    def pop_to(position)
+      @stack.slice!(position..).each { |node| @open_counts[node.name] -= 1 }
+    end
+
+    def in_template?
+      @stack.any? { |node| node.name == "template" }
+    end
+
+    def html = @html ||= Node.new(:element, name: "html")
+    def head = @head ||= Node.new(:element, name: "head")
+    def body = @body ||= Node.new(:element, name: "body")
+
+    def open_head
+      return unless @phase == :initial
+
+      @document.add_child(html)
+      html.add_child(head)
+      @stack = [@document, html, head]
+      @phase = :head
+    end
+
+    def open_body
+      open_head
+      html.add_child(body)
+      pop_to(3)
+      @stack[2] = body
+      @phase = :body
+    end
+
+    def merge_document_element(name, attributes)
+      case name
+      when "html" then merge_attributes(html, attributes)
+      when "head"
+        merge_attributes(head, attributes) unless @phase == :body
+        open_head
+      when "body"
+        merge_attributes(body, attributes)
+        open_body unless @phase == :body
+      end
+    end
+
+    def merge_attributes(node, attributes)
+      attributes.each { |name, value| node[name] = value unless node.attributes.key?(name) }
     end
   end
 end
