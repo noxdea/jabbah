@@ -5,7 +5,7 @@ module Jabbah
     module_function
 
     POSITIVE = /article|content|entry|main|page|post|story|text|body/i
-    NEGATIVE = /ad|advert|comment|footer|header|nav|promo|related|share|sidebar|social|sponsor/i
+    NEGATIVE = /(?<![a-z])ads?(?![a-z])|advert|comment|footer|header|nav|promo|related|share|sidebar|social|sponsor/i
 
     def article(document)
       doc = document.is_a?(Document) ? document : Document.parse(document)

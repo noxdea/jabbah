@@ -72,4 +72,11 @@ class JabbahTest < Minitest::Test
     assert_equal "article", result[:content].name
     assert_includes result[:excerpt], "Useful article text"
   end
+
+  def test_article_extraction_does_not_mistake_words_containing_ad_for_adverts
+    text = "Useful article text. " * 30
+    html = %(<div class="ads"><p>#{text}</p></div><div class="reading"><p>#{text}</p></div>)
+
+    assert_equal "reading", Jabbah::Extract.article(html)[:content]["class"]
+  end
 end
