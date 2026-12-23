@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 — 2026-12-24
 
 - Decode every HTML named character reference, and numeric references as browsers do.
 - Add the `+` and `~` combinators and the `:is()`, `:where()`, `:nth-last-child()`,
