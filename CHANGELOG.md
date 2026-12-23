@@ -23,6 +23,9 @@
 - Match a pseudo-class after a class or ID, `:nth-child()` with an offset, and descendant
   selectors that need a more distant ancestor.
 - Parse non-ASCII documents in linear time and evaluate selectors without reparsing them per node.
+- Extract only the article: leave out navigation, scripts, styles, sharing links, comments,
+  and related stories, and prefer the title and author that the page declares. `:content` is
+  now a copy.
 - Stop penalizing article candidates whose class merely contains "ad", such as `reading`.
 
 ## 0.1.0 — 2026-09-21

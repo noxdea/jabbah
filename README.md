@@ -95,10 +95,15 @@ returns a clone, leaving the original document unchanged.
 ## Article extraction
 
 ```ruby
-article = Jabbah::Extract.article(safe)
+article = Jabbah::Extract.article(document)
 puts article[:title] if article
 puts article[:content].text if article
 ```
+
+The content is a copy of the element that holds most of the prose, without
+navigation, scripts, comments, and sharing links. Pass the original page rather
+than a sanitized one, because sanitizing drops the declared title and marks of
+hidden elements, and sanitize `article[:content].to_html` before you display it.
 
 Extraction is heuristic and may return `nil` when no article-like content
 is found. See the [tree and serialization decision](docs/adr/001-tree-and-serialization.md)

@@ -73,6 +73,31 @@ class JabbahTest < Minitest::Test
     assert_includes result[:excerpt], "Useful article text"
   end
 
+  def test_article_extraction_leaves_out_what_surrounds_the_prose
+    prose = "<p>One sentence of the article, with a <a href='/x'>link</a>.</p>" * 10
+    document = Jabbah.parse(<<~HTML)
+      <html><head><title>Headline | Site</title><meta property="og:title" content="Headline"><meta name="author" content="Ada"></head>
+      <body><nav><p>#{"Navigation text. " * 10}</p></nav><div class="with-sidebar">
+      <article><h1>Headline</h1><div class="shareButtons"><p>Share this article with your friends</p></div>
+      <div class="entry"><style>.x{}</style>#{prose}<img src="/a.png"><pre><span class="token comment"># code</span></pre><script>track()</script></div></article>
+      <div class="related-posts"><p>#{"Another story. " * 10}</p></div></div>
+      <div class="teasers">#{"<div><a href='/y'>A long headline of some other article</a></div>" * 30}</div></body></html>
+    HTML
+    before = document.to_html
+    article = Jabbah::Extract.article(document)
+
+    assert_equal %w[Headline Ada], article.values_at(:title, :byline)
+    assert_equal "#{prose.tr("'", '"')}<img src=\"/a.png\"><pre><span class=\"token comment\"># code</span></pre>", article[:content].inner_html
+    assert_equal before, document.to_html
+  end
+
+  def test_article_extraction_reads_text_without_paragraphs
+    html = "<table><tr><td class='menu'>Home</td><td><font>#{"Plain text of an old page.<br>" * 9}</font></td></tr></table>"
+
+    assert_equal "td", Jabbah::Extract.article(html)[:content].name
+    assert_nil Jabbah::Extract.article("<ul>#{"<li><a href='/'>Only links to other pages here</a></li>" * 9}</ul>")
+  end
+
   def test_article_extraction_does_not_mistake_words_containing_ad_for_adverts
     text = "Useful article text. " * 30
     html = %(<div class="ads"><p>#{text}</p></div><div class="reading"><p>#{text}</p></div>)
