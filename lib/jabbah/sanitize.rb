@@ -4,47 +4,48 @@ require "uri"
 
 module Jabbah
   module Sanitize
-    DROP_ELEMENTS = %w[base embed form iframe link object script style].freeze
+    # Removed together with their content. Other elements outside SAFE_ELEMENTS keep their content.
+    DROP_ELEMENTS = %w[applet base datalist embed form frameset iframe link math noembed noframes object script select style svg template].freeze
     PROFILES = {
       docs: {allow_style: false, allow_remote_images: false},
       feed: {allow_style: false, allow_remote_images: false},
       mail: {allow_style: false, allow_remote_images: false}
     }.freeze
     DEFAULT = PROFILES[:docs]
-    SAFE_ELEMENTS = %w[a abbr article aside b blockquote body br caption cite code col colgroup dd del details div dl dt em figcaption figure h1 h2 h3 h4 h5 h6 head header hr html i img ins kbd li main mark meta nav ol p pre q rp rt ruby s samp section small span strong sub summary sup table tbody td tfoot th thead time title tr u ul var].freeze
+    SAFE_ELEMENTS = %w[a abbr address article aside b big blockquote body br caption center cite code col colgroup dd del details div dl dt em figcaption figure h1 h2 h3 h4 h5 h6 head header hgroup hr html i img ins kbd li main mark meta nav ol p pre q rp rt ruby s samp section small span strike strong sub summary sup table tbody td tfoot th thead time title tr tt u ul var wbr].freeze
     GLOBAL_ATTRIBUTES = %w[aria-label aria-describedby aria-hidden class dir id lang role title].freeze
     URL_ATTRIBUTES = %w[href src cite action poster].freeze
+    SAFE_SCHEMES = %w[callto cid data ftp ftps geo gemini gopher http https irc ircs magnet mailto matrix news nntp sip sips sms tel urn webcal xmpp].freeze
+    REMOTE_URL = %r{\A(?:(?:https?|ftps?):|//)}i
 
     module_function
 
     def clean(document, profile: :docs, allow: DEFAULT, base_url: nil, on_blocked: nil)
       source = document.is_a?(Document) ? document.clone : Document.parse(document)
       options = profile.is_a?(Hash) ? profile : PROFILES.fetch(profile.to_sym) { DEFAULT }
-      allowed = allow.is_a?(Hash) ? allow : DEFAULT
+      allowed = (allow.is_a?(Hash) ? allow : DEFAULT).transform_keys(&:to_s)
       blocked = 0
-      walk = lambda do |node|
-        node.children.dup.each do |child|
-          if child.element?
-            if DROP_ELEMENTS.include?(child.name) || !SAFE_ELEMENTS.include?(child.name)
-              child.remove
-              next
-            end
-            if child.name == "meta" && child["http-equiv"].to_s.casecmp("refresh").zero?
-              child.remove
-              next
-            end
-            sanitize_attributes(child, options, allowed, base_url) do |url|
-              blocked += 1
-              on_blocked&.call(url)
-            end
-            walk.call(child)
-          elsif child.comment?
-            child.remove
-          end
+      clean_children(source.instance_variable_get(:@tree)) do |node|
+        sanitize_attributes(node, options, allowed, base_url) do |url|
+          blocked += 1
+          on_blocked&.call(url)
         end
       end
-      walk.call(source.instance_variable_get(:@tree))
       source.mark_blocked!(blocked)
+    end
+
+    def clean_children(node, &clean_attributes)
+      kept = node.children.flat_map do |child|
+        next child unless child.element? || child.comment?
+        next [] if child.comment? || DROP_ELEMENTS.include?(child.name) || (child.name == "meta" && child["http-equiv"])
+
+        safe = SAFE_ELEMENTS.include?(child.name)
+        clean_attributes.call(child) if safe
+        clean_children(child, &clean_attributes)
+        safe ? child : child.children
+      end
+      kept.each { |child| child.parent = node }
+      node.children.replace(kept)
     end
 
     def sanitize_attributes(node, options, allowed, base_url)
@@ -59,20 +60,20 @@ module Jabbah
           next
         end
         if URL_ATTRIBUTES.include?(name)
-          url = clean_url(value, base_url: base_url, attribute: name, node: node,
-            allow_remote_images: options[:allow_remote_images])
-          if url == :blocked_image
-            original = value.to_s
+          url = clean_url(value, base_url: base_url, attribute: name, node: node)
+          if url == :invalid
             node.attributes.delete(name)
-            node["data-blocked-src"] = original
-            yield original
-          elsif url == :invalid
+          elsif node.name == "img" && !options[:allow_remote_images] && url.match?(REMOTE_URL)
             node.attributes.delete(name)
+            node["data-blocked-src"] = url
+            yield url
           else
             node[name] = url
           end
         end
       end
+      # Serialized documents are UTF-8, whatever the source declared.
+      node["charset"] = "utf-8" if node.name == "meta" && node["charset"]
       if node.name == "a" && node["href"]
         node["target"] = "_blank"
         rel = node["rel"].to_s.split
@@ -87,26 +88,34 @@ module Jabbah
       %w[alt charset content height href http-equiv id media name rel role src target type width].include?(name)
     end
 
-    def clean_url(value, base_url:, attribute:, node:, allow_remote_images: false)
-      original = value.to_s.strip.gsub(/[\x00-\x20]/, "")
+    def clean_url(value, base_url:, attribute:, node:)
+      # Browsers trim C0 controls and spaces, and ignore tabs and newlines anywhere.
+      original = value.to_s.delete("\t\n\r").gsub(/\A[\x00-\x20]+|[\x00-\x20]+\z/, "")
       return :invalid if original.empty?
-      downcased = original.downcase
-      if downcased.start_with?("data:")
-        return :invalid unless node.name == "img" && original.match?(/\Adata:image\/(?:png|gif|jpe?g|webp);base64,[a-z0-9+\/=]+\z/i)
-        return original
-      end
-      return :invalid if downcased.start_with?("javascript:", "vbscript:", "file:")
-      return :invalid if attribute != "src" && downcased.start_with?("cid:")
-      return original if downcased.start_with?("cid:")
 
-      if node.name == "img" && !allow_remote_images && downcased.match?(%r{\A(?:https?:)?//})
-        return :blocked_image
+      scheme = original.gsub(/[\x00-\x20]/, "")[/\A([a-z][a-z0-9+.-]*):/i, 1]&.downcase
+      if scheme == "data"
+        compact = original.delete(" ")
+        return :invalid unless node.name == "img" && compact.match?(/\Adata:image\/(?:png|gif|jpe?g|webp);base64,[a-z0-9+\/=]+\z/i)
+        return compact
       end
-      return original unless base_url
+      return :invalid if scheme && !SAFE_SCHEMES.include?(scheme)
+      return :invalid if attribute != "src" && scheme == "cid"
 
-      URI.join(base_url.to_s, original).to_s
-    rescue URI::InvalidURIError
+      url = original.gsub(/[\x00-\x20]/) { |character| format("%%%02X", character.ord) }
+      return url if scheme
+
+      # Browsers read a leading "/\" as "//", which names another host.
+      url = url.sub(%r{\A[/\\]{2}}, "//")
+      return url unless base_url
+
+      URI.join(escape_url(base_url.to_s), escape_url(url)).to_s
+    rescue URI::Error
       :invalid
+    end
+
+    def escape_url(url)
+      url.gsub(/[^!#-;=?-Z_a-z~\[\]]|%(?!\h\h)/) { |character| character.bytes.map { |byte| format("%%%02X", byte) }.join }
     end
   end
 end
