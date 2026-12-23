@@ -90,7 +90,7 @@ module Jabbah
     end
 
     def at(selector)
-      search(selector).first
+      Selector.first(self, selector)
     end
 
     def search(selector)
