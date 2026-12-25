@@ -4,7 +4,8 @@ require "cgi/escape"
 
 module Jabbah
   class Node
-    VOID_ELEMENTS = %w[area base br col embed hr img input link meta param source track wbr].freeze
+    VOID_ELEMENTS = %w[area base basefont bgsound br col embed frame hr img input keygen link meta param source
+      track wbr].freeze
     # HTML parsers drop the first newline inside these.
     NEWLINE_ELEMENTS = %w[listing pre textarea].freeze
     # HTML parsers do not decode character references inside these.

@@ -11,16 +11,18 @@ module Jabbah
     MAX_DEPTH = 256
     HEADINGS = %w[h1 h2 h3 h4 h5 h6].freeze
     P_CLOSERS = (HEADINGS + %w[address article aside blockquote center dd details dialog dir div dl dt fieldset figcaption figure
-      footer form header hgroup hr li main menu nav ol p pre search section summary table ul xmp]).to_set.freeze
+      footer form header hgroup hr li listing main menu nav ol p plaintext pre search section summary table ul xmp]).to_set.freeze
     RAW_ELEMENTS = %w[iframe noembed noframes script style xmp].freeze
     RCDATA_ELEMENTS = %w[textarea title].freeze
     RAW_ENDS = (RAW_ELEMENTS + RCDATA_ELEMENTS).to_h { |name| [name, %r{(?=</#{name}[ \t\n\f/>])}i] }.freeze
     HEAD_ELEMENTS = %w[base basefont bgsound link meta noframes noscript script style template title].freeze
+    SCRIPT_STEP = %r{<!--|-->|</?script(?=[ \t\n\f/>])}i
     DOCUMENT_ELEMENTS = %w[body head html].freeze
 
     SCOPE = %w[applet caption html marquee object table td template th].to_set.freeze
     BUTTON_SCOPE = (SCOPE + %w[button]).freeze
     LIST_SCOPE = (SCOPE + %w[dir menu ol ul]).freeze
+    RUBY_SCOPE = (SCOPE + %w[ruby]).freeze
     TABLE_SCOPE = %w[html table template].to_set.freeze
     ROW_GROUPS = %w[caption colgroup tbody tfoot thead].freeze
     TABLE_PARTS = (ROW_GROUPS + %w[table td th tr]).freeze
@@ -33,7 +35,9 @@ module Jabbah
       "tr" => [%w[tr caption colgroup], TABLE_SCOPE],
       **ROW_GROUPS.to_h { |name| [name, [ROW_GROUPS, TABLE_SCOPE]] },
       "option" => [%w[option], SCOPE + %w[select]], "optgroup" => [%w[optgroup option], SCOPE + %w[select]],
-      "rp" => [%w[rp rt], SCOPE + %w[ruby]], "rt" => [%w[rp rt], SCOPE + %w[ruby]]
+      "button" => [%w[button], SCOPE],
+      "rb" => [%w[p rb rp rt rtc], RUBY_SCOPE], "rtc" => [%w[p rb rp rt rtc], RUBY_SCOPE],
+      "rp" => [%w[p rb rp rt], RUBY_SCOPE], "rt" => [%w[p rb rp rt], RUBY_SCOPE]
     }.freeze
 
     def initialize(source, fragment:, context: "div")
@@ -147,6 +151,9 @@ module Jabbah
       attributes, self_closing = read_attributes
       return unless attributes
       return merge_document_element(name, attributes) if !@fragment && DOCUMENT_ELEMENTS.include?(name)
+      return if name == "form" && @open_counts[name].positive? && !in_template?
+
+      name = "img" if name == "image"
 
       close_implied(name) if @phase == :body
       node = insert(name, attributes)
@@ -169,7 +176,7 @@ module Jabbah
     end
 
     def read_raw_text(node)
-      text = @scanner.scan_until(RAW_ENDS.fetch(node.name))
+      text = node.name == "script" ? scan_script : @scanner.scan_until(RAW_ENDS.fetch(node.name))
       unless text
         text = @scanner.rest
         @scanner.terminate
@@ -180,6 +187,31 @@ module Jabbah
 
       @scanner.skip(%r{</[a-z]+}i)
       read_attributes
+    end
+
+    # A script that hides itself in a comment may write another script, whose end tag does not end this one.
+    def scan_script
+      start = @scanner.pos
+      depth = 0
+      while @scanner.skip_until(SCRIPT_STEP)
+        case @scanner.matched.downcase
+        when "<!--"
+          depth = 1 if depth.zero?
+          # The dashes may already belong to the end, as in <!-->.
+          @scanner.pos -= 2
+        when "-->" then depth = 0
+        when "<script" then depth = 2 if depth == 1
+        else
+          if depth == 2
+            depth = 1
+          else
+            @scanner.pos -= @scanner.matched_size
+            return @scanner.string.byteslice(start, @scanner.pos - start)
+          end
+        end
+      end
+      @scanner.pos = start
+      nil
     end
 
     def read_name
@@ -218,7 +250,7 @@ module Jabbah
       close_until(%w[p], BUTTON_SCOPE) if P_CLOSERS.include?(name)
       targets, shields = IMPLIED_ENDS[name]
       if targets
-        close_until(targets, shields)
+        nil while close_until(targets, shields)
       elsif @stack.last.name == name && name == "a" || HEADINGS.include?(name) && HEADINGS.include?(@stack.last.name)
         pop_to(@stack.length - 1)
       end

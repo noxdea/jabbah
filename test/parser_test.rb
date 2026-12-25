@@ -21,6 +21,33 @@ class ParserTest < Minitest::Test
       "<select><option>a<optgroup><option>b</select>"
   end
 
+  def test_option_groups_follow_each_other
+    assert_fragment "<select><optgroup><option>a</option></optgroup><optgroup><option>b</option></optgroup></select>",
+      "<select><optgroup><option>a<optgroup><option>b</select>"
+  end
+
+  def test_ruby_annotations_follow_each_other
+    assert_fragment "<ruby>漢<rp>(</rp><rt>kan</rt><rp>)</rp></ruby>", "<ruby>漢<rp>(<rt>kan<rp>)</ruby>"
+    assert_fragment "<ruby><rb>a</rb><rb>b</rb><rt>1</rt><rtc>x<rt>2</rt></rtc></ruby>", "<ruby><rb>a<rb>b<rt>1<rtc>x<rt>2</ruby>"
+    assert_fragment "<ruby>a<rt><p>1</p></rt><rt>2</rt></ruby>", "<ruby>a<rt><p>1<rt>2</ruby>"
+  end
+
+  def test_buttons_and_forms_do_not_nest
+    assert_fragment "<button>a</button><button>b</button>", "<button>a<button>b"
+    assert_fragment "<form><input><p>x</p></form>", "<form><input><form><p>x</form>"
+    assert_fragment "<form>a</form><form>b</form>", "<form>a</form><form>b</form>"
+  end
+
+  def test_obsolete_empty_elements_do_not_swallow_what_follows
+    assert_fragment "<bgsound><p>a</p><basefont>b<keygen>c<img src=\"x\">", "<bgsound><p>a</p><basefont>b<keygen>c<image src=x>"
+  end
+
+  def test_a_script_in_a_comment_may_contain_another_script
+    [
+      '<!-- document.write("<script src=x></script>"); -->', "<!--><script>", "<!-- a --><script>b", "a <!-- b"
+    ].each { |code| assert_fragment "<script>#{code}</script>x", "<script>#{code}</script>x" }
+  end
+
   def test_end_tags_do_not_escape_their_table_cell
     assert_fragment "<div><table><tr><td>ab</td><td>c</td></tr></table></div>",
       "<div><table><tr><td>a</div>b<td>c</table></div>"

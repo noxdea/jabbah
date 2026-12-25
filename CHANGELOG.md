@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+- Keep a script whole when it writes another script inside `<!-- -->`. The rest of its code became text of the page.
+- Treat `keygen`, `bgsound`, `basefont`, and `frame` as empty elements, and read `image` as `img`.
+- Do not nest `button`, `form`, `optgroup`, and ruby `rb`, `rt`, `rp`, and `rtc` elements whose end tags are missing.
+
 ## 0.1.1 — 2026-12-24
 
 - Decode every HTML named character reference, and numeric references as browsers do.
