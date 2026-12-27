@@ -91,6 +91,33 @@ class JabbahTest < Minitest::Test
     assert_equal before, document.to_html
   end
 
+  def page(head, body) = "<html><head>#{head}</head><body>#{body}<div>#{"<p>#{"Plenty of prose, with commas. " * 5}</p>" * 3}</div></body></html>"
+
+  def test_article_byline_comes_from_what_the_page_declares
+    linked = '<script type="application/ld+json">{"@graph":[{"@type":"WebSite","author":"No"},{"@type":["NewsArticle"],"author":[{"name":"Ada"},{"name":"Bob"}]}]}</script>'
+    {
+      [linked, '<p class="byline">Cy</p>'] => "Ada, Bob",
+      ['<script type="application/ld+json">{broken</script><meta name="dc.creator" content="Dee">', ""] => "Dee",
+      ['<meta property="article:author" content="https://e.test/ada">', '<p class="byline">By <a rel="author" href="/a">Eve</a> on May 1<script>x()</script></p>'] => "Eve",
+      ["", '<nav id="authorization">Sign in</nav><div class="author-box">' + "About the author. " * 10 + '</div><span class="author">Fay</span>'] => "Fay",
+      ["", "<p>Nobody</p>"] => nil
+    }.each { |(head, body), byline| byline ? assert_equal(byline, Jabbah::Extract.article(page(head, body))[:byline]) : assert_nil(Jabbah::Extract.article(page(head, body))[:byline]) }
+  end
+
+  def test_article_title_leaves_out_the_name_of_the_site
+    {
+      ["<title>How to Read | Site</title>", "<h1>Site</h1><h2>How to  Read</h2>"] => "How to Read",
+      ["<title>Site | A Longer Section Name</title>", "<h1>Site</h1>"] => "Site | A Longer Section Name",
+      ["<title>One: two - three</title>", "<h1>One</h1>"] => "One: two - three",
+      ["", "<h1>Only a heading</h1>"] => "Only a heading"
+    }.each { |(head, body), title| assert_equal title, Jabbah::Extract.article(page(head, body))[:title] }
+  end
+
+  def test_article_extraction_keeps_a_section_named_after_its_heading
+    body = '<div id="sharing-with-a-team"><h2>Sharing with a team¶</h2><p>Give each one a copy, and ask for changes.</p></div>'
+    assert_includes Jabbah::Extract.article(page("", "").sub("<div>", "<div>#{body}"))[:content].text, "Give each one"
+  end
+
   def test_article_extraction_reads_text_without_paragraphs
     html = "<table><tr><td class='menu'>Home</td><td><font>#{"Plain text of an old page.<br>" * 9}</font></td></tr></table>"
 

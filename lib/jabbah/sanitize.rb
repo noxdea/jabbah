@@ -12,8 +12,10 @@ module Jabbah
       mail: {allow_style: false, allow_remote_images: false}
     }.freeze
     DEFAULT = PROFILES[:docs]
-    SAFE_ELEMENTS = %w[a abbr address article aside b big blockquote body br caption center cite code col colgroup dd del details div dl dt em figcaption figure h1 h2 h3 h4 h5 h6 head header hgroup hr html i img ins kbd li main mark meta nav ol p pre q rp rt ruby s samp section small span strike strong sub summary sup table tbody td tfoot th thead time title tr tt u ul var wbr].freeze
+    SAFE_ELEMENTS = %w[a abbr address article aside b bdi bdo big blockquote body br caption center cite code col colgroup dd del details dfn div dl dt em figcaption figure h1 h2 h3 h4 h5 h6 head header hgroup hr html i img ins kbd li main mark meta nav ol p pre q rb rp rt rtc ruby s samp section small span strike strong sub summary sup table tbody td tfoot th thead time title tr tt u ul var wbr].freeze
     GLOBAL_ATTRIBUTES = %w[aria-label aria-describedby aria-hidden class dir id lang role title].freeze
+    ATTRIBUTES = %w[align alt charset cite colspan content datetime headers height href http-equiv id media name open rel reversed role
+      rowspan scope span src start target type valign value width].freeze
     URL_ATTRIBUTES = %w[href src cite action poster].freeze
     SAFE_SCHEMES = %w[callto cid data ftp ftps geo gemini gopher http https irc ircs magnet mailto matrix news nntp sip sips sms tel urn webcal xmpp].freeze
     REMOTE_URL = %r{\A(?:(?:https?|ftps?):|//)}i
@@ -85,7 +87,7 @@ module Jabbah
       return true if GLOBAL_ATTRIBUTES.include?(name) || name.start_with?("aria-") || name.start_with?("data-")
       return true if allowed.is_a?(Hash) && allowed[name]
 
-      %w[alt charset content height href http-equiv id media name rel role src target type width].include?(name)
+      ATTRIBUTES.include?(name)
     end
 
     def clean_url(value, base_url:, attribute:, node:)

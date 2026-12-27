@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "json"
+
 module Jabbah
   # Finds the text of an article in a page. It removes what surrounds an article, and
   # then descends from the body to the smallest element that holds most of the prose.
@@ -13,6 +15,9 @@ module Jabbah
     )(?![a-z])/x
     INLINE_ELEMENTS = %w[abbr b bdi bdo big cite code del dfn em font i ins kbd mark q s samp small span strike strong sub sup time tt u var].freeze
     CONTAINERS = %w[article body center div main section table tbody td tr].freeze
+    AUTHOR_NAMES = %w[author dc.creator dcterms.creator dc:creator dcterms:creator parsely-author article:author].freeze
+    SITE_NAME = /\A\s+[|\-–—»·]\s+/
+    MAX_BYLINE = 100
     MINIMUM_TEXT = 25
     MOST = 0.75
 
@@ -32,18 +37,59 @@ module Jabbah
       {title: title(doc), byline: byline, content: best, excerpt: normalize(best.text)[0, 240]}
     end
 
+    # Leaves out the name of the site, which the headline on the page does not have.
     def title(doc)
-      headline = normalize(doc.at('meta[property="og:title"]')&.[]("content"))
-      return headline unless headline.empty?
+      declared = [doc.at('meta[property="og:title"]')&.[]("content"), doc.title].map { |text| normalize(text) }.find { |text| !text.empty? }
+      headlines = doc.search("h1, h2").map { |node| normalize(node.text) }.reject(&:empty?)
+      return headlines.first unless declared
 
-      doc.title || doc.at("h1")&.text&.strip
+      headlines.find do |headline|
+        rest = declared.delete_prefix(headline)
+        rest.match?(SITE_NAME) && rest.length < headline.length
+      end || declared
     end
 
     def byline(doc, body)
-      declared = normalize(doc.at('meta[name="author"]')&.[]("content"))
-      return declared unless declared.empty? || declared.match?(%r{\Ahttps?://})
+      metas = doc.search("meta").to_h { |node| [(node["name"] || node["property"]).to_s.downcase, node["content"]] }
+      declared = [linked_authors(doc), *metas.values_at(*AUTHOR_NAMES)].map { |text| normalize(text) }
+      declared.find { |text| !text.empty? && !text.match?(%r{\Ahttps?://}) } || shown_byline(body)
+    end
 
-      body.descendants.find { |node| node.element? && "#{node["class"]} #{node["id"]}".match?(/author|byline/i) }&.text&.strip
+    # The authors in the JSON-LD of the page.
+    def linked_authors(doc)
+      doc.search('script[type="application/ld+json"]').each do |script|
+        data = JSON.parse(script.text)
+        items = [data].flatten.grep(Hash).flat_map { |item| [item, *[item["@graph"]].flatten.grep(Hash)] }
+        items.each do |item|
+          next unless [item["@type"]].flatten.any? { |type| type.to_s.match?(/Article|Posting|Report/) }
+
+          names = [item["author"]].flatten.filter_map { |author| author.is_a?(Hash) ? author["name"] : author }.grep(String)
+          return names.join(", ") if names.any?
+        end
+      rescue JSON::ParserError
+        next
+      end
+      nil
+    end
+
+    # Long texts are menus and boxes about the author. A name marked inside leaves out the date.
+    def shown_byline(body)
+      body.search('[rel~="author"], [itemprop~="author"], [class], [id]').each do |node|
+        next unless node["rel"].to_s.match?(/\bauthor\b/i) || "#{node["itemprop"]} #{node["class"]} #{node["id"]}".match?(/author(?!i)|byline/i)
+
+        text = visible_text(node)
+        next if text.empty? || text.length >= MAX_BYLINE
+
+        name = node.search('[rel~="author"], [itemprop~="name"]').map { |child| visible_text(child) }.find { |child| !child.empty? }
+        return name || text
+      end
+      nil
+    end
+
+    def visible_text(node)
+      copy = node.clone
+      reject(copy) { |child| %w[button script style].include?(child.name) }
+      normalize(copy.text)
     end
 
     # Returns the prose lengths of what is left. A wrapper can be named after what it
@@ -70,7 +116,15 @@ module Jabbah
     def clutter?(node)
       return true if CLUTTER_ROLES.include?(node["role"].to_s.downcase)
 
-      "#{node["id"]} #{node["class"]}".gsub(/([a-z])([A-Z])/, '\1 \2').downcase.match?(CLUTTER)
+      "#{node["id"] unless heading_id?(node)} #{node["class"]}".gsub(/([a-z])([A-Z])/, '\1 \2').downcase.match?(CLUTTER)
+    end
+
+    # Documentation tools name a section after its heading, such as "sharing-with-a-developer".
+    def heading_id?(node)
+      return false unless node["id"].to_s.count("-") > 1
+
+      heading = node.children.find { |child| child.name&.match?(/\Ah[1-6]\z/) }
+      heading && heading.text.downcase.scan(/[[:alnum:]]+/).join("-").start_with?(node["id"].downcase)
     end
 
     # The length of the prose in each element. Text in links does not count, because

@@ -13,6 +13,14 @@ class SanitizeTest < Minitest::Test
     assert_equal "<p>x</p>", clean("<noscript><o:p><p>x</p></o:p></noscript><svg><style>y</style></svg>").to_html
   end
 
+  def test_tables_lists_and_dates_keep_what_they_mean
+    ['<table><thead><tr><th colspan="2" scope="col" align="right">a</th></tr></thead><tbody><tr><td rowspan="3" headers="x">b</td></tr></tbody></table>',
+      '<ol start="3" reversed="" type="a"><li value="7">x</li></ol>', '<time datetime="2026-01-01">New Year</time>',
+      '<bdo dir="rtl">abc</bdo><bdi>x</bdi><dfn>y</dfn>', '<details open=""><summary>s</summary>t</details>',
+      '<blockquote cite="https://e.test/">x</blockquote>'].each { |html| assert_equal html, clean(html).to_html }
+    assert_equal "<blockquote>x</blockquote>", clean('<blockquote cite="javascript:x">x</blockquote>').to_html
+  end
+
   def test_only_known_schemes_survive
     %w[blob:x ms-msdt:/id view-source:x feed:javascript:x javascript&colon;x java&Tab;script:x &#1;javascript:x file:///x].each do |url|
       assert_nil clean(%(<a href="#{url}">x</a>)).at("a")["href"], url

@@ -5,6 +5,12 @@
 - Keep a script whole when it writes another script inside `<!-- -->`. The rest of its code became text of the page.
 - Treat `keygen`, `bgsound`, `basefont`, and `frame` as empty elements, and read `image` as `img`.
 - Do not nest `button`, `form`, `optgroup`, and ruby `rb`, `rt`, `rp`, and `rtc` elements whose end tags are missing.
+- Take the byline of an article from JSON-LD, Dublin Core, and `article:author` too, prefer a marked name to the text around it, and
+  do not mistake menus and boxes about the author for it.
+- Leave the name of the site out of an article's title when the page has a headline without it.
+- Keep a section of an article that is named after its heading, such as `sharing-with-a-team`.
+- Keep `colspan`, `rowspan`, `start`, `reversed`, `value`, `datetime`, `align`, `open`, `cite`, and similar attributes, and `bdi`, `bdo`,
+  `dfn`, `rb`, and `rtc` elements when sanitizing. Merged cells and list numbers were lost.
 
 ## 0.1.1 — 2026-12-24
 
