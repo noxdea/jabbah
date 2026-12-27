@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## 0.1.2 — 2026-12-28
 
 - Keep a script whole when it writes another script inside `<!-- -->`. The rest of its code became text of the page.
 - Treat `keygen`, `bgsound`, `basefont`, and `frame` as empty elements, and read `image` as `img`.
