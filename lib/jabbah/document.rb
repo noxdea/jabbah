@@ -71,11 +71,7 @@ module Jabbah
     def decode(input, requested)
       source = input.to_s
       bytes = source.b
-      if requested != :auto
-        encoding = Encoding.find(requested.to_s)
-        return [bytes.force_encoding(encoding).encode(Encoding::UTF_8, invalid: :replace, undef: :replace), encoding]
-      end
-
+      # A byte order mark counts for more than what the caller was told.
       if bytes.start_with?("\xEF\xBB\xBF".b)
         return [bytes.byteslice(3..).force_encoding(Encoding::UTF_8).scrub, Encoding::UTF_8]
       end
@@ -84,6 +80,10 @@ module Jabbah
       end
       if bytes.start_with?("\xFE\xFF".b)
         return [bytes.byteslice(2..).force_encoding(Encoding::UTF_16BE).encode(Encoding::UTF_8, invalid: :replace), Encoding::UTF_16BE]
+      end
+      if requested != :auto
+        encoding = Encoding.find(requested.to_s)
+        return [bytes.force_encoding(encoding).encode(Encoding::UTF_8, invalid: :replace, undef: :replace), encoding]
       end
       return [source.encode(Encoding::UTF_8, invalid: :replace, undef: :replace), source.encoding] if decoded?(source)
 

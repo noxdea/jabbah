@@ -31,4 +31,23 @@ class EncodingTest < Minitest::Test
     assert_equal "日本", Jabbah.parse("<p>日本".encode("Shift_JIS")).at("p").text
     assert_equal "日本", Jabbah.parse("<meta charset=shift_jis><p>日本").at("p").text
   end
+
+  def test_byte_order_marks_decide_the_encoding_and_are_dropped
+    html = "<title>日本</title><p>x</p>"
+    %w[UTF-8 UTF-16LE UTF-16BE].each do |name|
+      [:auto, name, "Shift_JIS"].each do |requested|
+        document = Jabbah.parse("\uFEFF#{html}".encode(name).b, encoding: requested)
+
+        assert_equal "<html><head><title>日本</title></head><body><p>x</p></body></html>", document.to_html, [name, requested].inspect
+        assert_equal Encoding.find(name), document.encoding
+      end
+    end
+  end
+
+  def test_a_requested_encoding_overrides_the_declared_one
+    document = Jabbah.parse("<meta charset=utf-8><p>日本".encode("Shift_JIS").b, encoding: "Shift_JIS")
+
+    assert_equal "日本", document.at("p").text
+    assert_equal Encoding::Shift_JIS, document.encoding
+  end
 end

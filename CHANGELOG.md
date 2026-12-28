@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Add the `:has()`, `:scope`, `:only-of-type`, and `:nth-last-of-type()` pseudo-classes, and `i` after an attribute value to ignore case.
+- Drop a byte order mark when `encoding:` is given too. It became text of the body and pulled the title and the styles out of the head.
 
 ## 0.1.2 — 2026-12-28
 
