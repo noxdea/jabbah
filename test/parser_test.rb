@@ -121,4 +121,18 @@ class ParserTest < Minitest::Test
     assert_equal "<div>\n  <pre>a <b>c</b>\n</pre>\n</div>",
       Jabbah.fragment("<div><pre>a <b>c</b>\n</pre></div>").to_html(indent: "  ")
   end
+
+  def test_doctypes_count_only_at_the_start
+    assert_match(/\A<!DOCTYPE html><html>/, Jabbah.parse("<!doctype>x").to_html)
+    assert_nil Jabbah.parse("x<!DOCTYPE html>y").doctype
+    assert_equal "html", Jabbah.parse("<!DOCTYPE html><!DOCTYPE foo>x").doctype
+  end
+
+  def test_input_ending_inside_a_comment_or_raw_text_keeps_it
+    assert_fragment "a<!--b-->", "a<!--b"
+    assert_fragment "<script>a</script>", "<script>a"
+    assert_fragment "<style>a</style</style>", "<style>a</style"
+    assert_fragment "<p></p>x<br>", "<p/>x<br/>"
+    assert_fragment "<a>1</a><a>2</a><h1>3</h1><h2>4</h2>", "<a>1<a>2</a><h1>3<h2>4"
+  end
 end

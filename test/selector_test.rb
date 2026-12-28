@@ -95,4 +95,26 @@ class SelectorTest < Minitest::Test
     assert_equal "2", DOCUMENT.at("li + li").text
     assert_nil DOCUMENT.at("table")
   end
+
+  def test_attribute_operators
+    html = Jabbah.fragment('<p lang="en-US" class="a b">1</p><p lang="english" class="ab">2</p><p>3</p>')
+    {
+      "[class$=b]" => "12", "[class$='']" => "", "[class*=' ']" => "1", "[class*='']" => "", "[class~=b]" => "1",
+      "[lang|=en]" => "1", "[lang|=en-US]" => "1", "[lang!=en-US]" => "2", "p , p" => "123", ".\\61" => "1"
+    }.each { |selector, text| assert_equal text, html.search(selector).map(&:text).join, selector }
+  end
+
+  def test_empty_root_and_only_children
+    html = Jabbah.parse("<p></p><p><!-- c --></p><p> </p><p><b>1</b></p>")
+
+    assert_equal ["<p></p>", "<p><!-- c --></p>"], html.search("p:empty").map(&:to_html)
+    assert_equal ["html"], html.search(":root").map(&:name)
+    assert_equal ["b"], html.search("body :only-child").map(&:name)
+  end
+
+  def test_nth_keywords_and_offsets
+    {"odd" => "13", "even" => "2", "+2" => "2", "n+2" => "23", "2n - 1" => "13", "N" => "123", "x" => ""}.each do |nth, text|
+      assert_equal text, select(".lead li:nth-child(#{nth})").join, nth
+    end
+  end
 end

@@ -131,4 +131,38 @@ class JabbahTest < Minitest::Test
 
     assert_equal "reading", Jabbah::Extract.article(html)[:content]["class"]
   end
+
+  def test_document_gives_its_parts
+    document = Jabbah.parse("<!DOCTYPE html PUBLIC 'x'><!-- c --><title>T</title><p><b>x</b></p>")
+
+    assert_equal "html PUBLIC 'x'", document.doctype
+    assert_equal %w[head body], [document.head, document.body].map(&:name)
+    assert_equal %i[doctype comment element], document.children.map(&:type)
+    assert_equal document.children, document.each.to_a
+    assert_equal ["p", "body", "html", nil], document.at("b").ancestors.map(&:name)
+    assert_equal "x", document.at("p").at("b").text
+    fragment = Jabbah.fragment("x")
+    assert_nil fragment.head || fragment.body || fragment.doctype
+  end
+
+  def test_nodes_move_within_the_tree
+    document = Jabbah.fragment("<ul><li>1</li><li>2</li></ul><p>3</p>")
+    list, paragraph = document.children
+
+    assert_equal "<ul><li>2</li><li>1</li></ul>", list.tap { |node| node.prepend_child(node.children.last) }.to_html
+    list.add_child(list.children.first)
+    list.prepend_child(paragraph)
+    assert_equal "<ul><p>3</p><li>1</li><li>2</li></ul>", document.to_html
+    assert_same list, paragraph.parent
+    assert_nil paragraph.remove.parent
+    assert_equal list.children, list.each.to_a
+    assert_equal "<ul><li>1</li><li>2</li></ul>", document.to_html
+  end
+
+  def test_article_extraction_leaves_out_what_is_hidden
+    ["hidden", 'aria-hidden="true"', 'style="display : none"', 'role="Navigation"'].each do |attribute|
+      html = page("", "").sub("<div>", "<div><p #{attribute}>Not part of the article itself.</p>")
+      refute_includes Jabbah::Extract.article(html)[:content].text, "Not part", attribute
+    end
+  end
 end

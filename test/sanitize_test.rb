@@ -80,4 +80,20 @@ class SanitizeTest < Minitest::Test
 
     assert_equal before, source.to_html
   end
+
+  def test_only_images_may_carry_base64_data
+    source = "data:image/png;base64,iVBORw0KGgo="
+    assert_equal %(<img src="#{source}">), clean(%(<img src="#{source}">)).to_html
+    assert_equal '<img src="data:image/png;base64,iVBO">', clean('<img src="data:image/png;base64, iV BO">').to_html
+    assert_equal "<a>x</a>", clean(%(<a href="#{source}">x</a>)).to_html
+    ["data:image/svg+xml;base64,AAAA", "data:text/html,x", "data:image/png,x"].each do |url|
+      assert_equal "<img>", clean(%(<img src="#{url}">)).to_html, url
+    end
+  end
+
+  def test_links_drop_empty_and_embedded_addresses_and_keep_their_relations
+    assert_equal "<a>x</a><a>y</a>", clean('<a href="cid:x">x</a><a href="">y</a>').to_html
+    assert_equal '<a rel="nofollow noopener noreferrer" href="/x" target="_blank">x</a>',
+      clean('<a rel="nofollow noopener" href="/x">x</a>').to_html
+  end
 end
