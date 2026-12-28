@@ -42,6 +42,34 @@ class SelectorTest < Minitest::Test
     assert_equal ["q"], select("p:nth-of-type(2)")
   end
 
+  def test_last_positions_among_the_same_type
+    assert_equal ["p"], select("p:nth-last-of-type(2)")
+    assert_equal ["h", "5"], select("main > :only-of-type:not(div)")
+  end
+
+  def test_elements_that_contain_or_precede_others
+    assert_equal ["123"], select("div:has(#x)")
+    assert_equal ["123"], select("div:has(> ul > li + #x, > ul > #x)")
+    assert_equal ["h"], select("h1:has(+ p)")
+    assert_equal ["123"], select("div:has(~ ul .deep)")
+    assert_equal ["p", "q"], select("p:not(:has(~ div)):has(~ ul)")
+    assert_equal ["5"], select("main > ul:has(ul:has(.deep))")
+    ["div:has(> #x)", "p:has(~ h1)", "div:has()", "div:has(>)", "div:has("].each { |selector| assert_empty select(selector), selector }
+  end
+
+  def test_scope_is_the_element_that_is_searched
+    list = DOCUMENT.at("main > ul")
+    assert_equal ["5"], list.search(":scope > li").map { |node| node.text.strip }
+    assert_equal ["body"], Jabbah.parse("<p>x</p>").search(":scope > body").map(&:name)
+  end
+
+  def test_attributes_can_ignore_case
+    assert_equal ["1"], select('[title="A, B]" i]')
+    assert_equal ["1"], select("[title^=A i]")
+    assert_empty select('[title="A, B]"]')
+    assert_empty select('[title="A, B]" s]')
+  end
+
   def test_selector_lists_inside_is_and_not
     assert_equal ["2"], select(".lead li:not(#x, :last-child)")
     assert_equal ["h", "p", "q"], select("main > :is(h1, p)")

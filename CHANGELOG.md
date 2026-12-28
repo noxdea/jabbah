@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add the `:has()`, `:scope`, `:only-of-type`, and `:nth-last-of-type()` pseudo-classes, and `i` after an attribute value to ignore case.
+
 ## 0.1.2 — 2026-12-28
 
 - Keep a script whole when it writes another script inside `<!-- -->`. The rest of its code became text of the page.

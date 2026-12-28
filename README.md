@@ -62,11 +62,12 @@ fragments without document wrappers. `#at` returns the first match and
 `Node#inner_html` serializes only its children.
 
 Selectors combine type, `#id`, `.class`, and attribute tests with the
-descendant, `>`, `+`, and `~` combinators. The supported pseudo-classes are
-`:root`, `:empty`, `:first-child`, `:last-child`, `:only-child`,
-`:nth-child()`, `:nth-last-child()`, `:first-of-type`, `:last-of-type`,
-`:nth-of-type()`, `:not()`, `:is()`, and `:where()`. Unknown pseudo-classes and
-malformed selectors match nothing.
+descendant, `>`, `+`, and `~` combinators. `[type="text" i]` ignores case. The
+supported pseudo-classes are `:root`, `:scope`, `:empty`, `:first-child`,
+`:last-child`, `:only-child`, `:nth-child()`, `:nth-last-child()`,
+`:first-of-type`, `:last-of-type`, `:only-of-type`, `:nth-of-type()`,
+`:nth-last-of-type()`, `:has()`, `:not()`, `:is()`, and `:where()`. Unknown
+pseudo-classes and malformed selectors match nothing.
 
 Parsing follows the tokenizer and implied-end-tag rules of the HTML standard,
 with three deliberate gaps: it does not move misplaced table content, insert
