@@ -165,4 +165,74 @@ class JabbahTest < Minitest::Test
       refute_includes Jabbah::Extract.article(html)[:content].text, "Not part", attribute
     end
   end
+
+  def test_nodes_give_their_data_children_and_descendants
+    document = Jabbah.parse('<body text="red"><!-- c --><p>a<b>b</b></p></body>')
+    comment, paragraph = document.body.children
+    text = paragraph.children.first
+
+    assert_equal [true, false], [comment.comment?, paragraph.comment?]
+    assert_equal ["red", "a", nil], [document.body["text"], text["text"], text["other"]]
+    assert_raises(Jabbah::Error) { text["class"] = "x" }
+    child = Jabbah::Node.new(:element, name: "i")
+    assert_same child, paragraph.add_child(child)
+    names = []
+    paragraph.each { |node| names << node.name }
+    assert_equal [nil, "b", "i"], names
+    assert_equal names, paragraph.each.map(&:name)
+    found = []
+    paragraph.descendants { |node| found << (node.name || node.data) }
+    assert_equal ["a", "b", "b", "i"], found
+    assert_equal 4, paragraph.descendants.count
+  end
+
+  def test_cleaned_elements_know_their_new_parent
+    clean = Jabbah::Sanitize.clean("<p><custom><b>x</b></custom></p>")
+    assert_equal "p", clean.at("b").parent.name
+  end
+
+  def test_article_extraction_takes_every_part_of_an_article
+    sentence = "This is a long sentence of the article, with enough words. "
+    parts = %w[first second].map { |name| "<section><p>#{name} #{sentence * 2}</p></section>" }.join
+    article = Jabbah::Extract.article("<title>#{"Long title " * 12}</title><article>#{parts}</article>")
+    assert_equal "article", article[:content].name
+    assert_nil article[:content].parent
+    assert_equal article[:content].text[0, 100], article[:excerpt][0, 100]
+    assert_equal 240, article[:excerpt].length
+
+    short = Jabbah::Extract.article("<title>#{"Long title " * 12}</title><p>#{sentence}</p>")
+    refute_includes short[:content].text, "Long title"
+    assert Jabbah::Extract.article("<p>#{"<b>four short words</b> " * 10}</p>")
+  end
+
+  def test_article_extraction_compares_names_with_headings
+    kept = ->(id, heading) do
+      html = "<article><p>#{"The article has many words. " * 8}</p><section id=\"#{id}\">#{heading}<p>#{"A section with words. " * 3}</p></section></article>"
+      Jabbah::Extract.article(html)[:content].text.include?("A section")
+    end
+    assert kept.call("sharing-with-developers", "<h2>Sharing with developers</h2>")
+    refute kept.call("related-posts", "<h2>Related posts</h2>")
+    refute kept.call("comments", "<h2>Comments</h2>")
+    refute kept.call("share-this-page", "<h2>Tell others</h2>")
+    refute kept.call("share-this-page", "")
+  end
+
+  def test_article_byline_leaves_out_buttons
+    article = Jabbah::Extract.article("<p class=\"byline\">By Ann <button>Follow</button><script>x()</script></p><p>#{"The article has many words. " * 8}</p>")
+    assert_equal "By Ann", article[:byline]
+  end
+
+  def test_a_document_knows_its_encoding_and_outer_elements
+    fragment = Jabbah.fragment("\xFF\xFE<\0p\0>\0a\0".b)
+    assert_equal [Encoding::UTF_16LE, "a"], [fragment.encoding, fragment.text]
+    assert_equal [Encoding::UTF_16LE, 0], [fragment.clone.encoding, fragment.blocked_count]
+    assert_nil Jabbah.fragment("<div><p>x</p></div>").head
+  end
+
+  def test_adding_a_child_returns_it
+    parent, first, last = Jabbah.fragment("<ul></ul><li>1</li><li>2</li>").children.to_a
+    assert_same last, parent.add_child(last)
+    assert_same first, parent.prepend_child(first)
+    assert_equal "<ul><li>1</li><li>2</li></ul>", parent.to_html
+  end
 end

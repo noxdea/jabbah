@@ -117,4 +117,15 @@ class SelectorTest < Minitest::Test
       assert_equal text, select(".lead li:nth-child(#{nth})").join, nth
     end
   end
+
+  def test_positions_that_only_some_formulas_reach
+    tree = Jabbah::Document.fragment("<i>1</i><i>2</i><i>3</i><i>4</i><i>5</i><b>6</b><u>7</u>")
+    {"i:nth-child(3n+1)" => "14", "i:nth-child(-2n+3)" => "13", "i:first-child" => "1", ":first-child" => "1", "i ~ i" => "2345", "b ~ b" => "",
+      "i:has(+ b + u)" => "5", "i:has(+ i ~ b)" => "1234", "i:has(+ b)" => "5", ":is(b,)" => "6"}.each do |selector, text|
+      assert_equal text, tree.search(selector).map(&:text).join, selector
+    end
+    document = Jabbah.parse("<p>x</p>")
+    assert_equal ["html"], document.search(":scope").map(&:name)
+    assert_empty document.at("body").search("html:scope")
+  end
 end

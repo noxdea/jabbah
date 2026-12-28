@@ -135,4 +135,55 @@ class ParserTest < Minitest::Test
     assert_fragment "<p></p>x<br>", "<p/>x<br/>"
     assert_fragment "<a>1</a><a>2</a><h1>3</h1><h2>4</h2>", "<a>1<a>2</a><h1>3<h2>4"
   end
+
+  def test_numeric_references_at_the_borders_of_unicode
+    {"&#x1F600;" => "\u{1F600}", "&#1114111;" => "\u{10FFFF}", "&#x10FFFF;" => "\u{10FFFF}", "&#x110000;" => "\uFFFD", "&#xD7FF;" => "\uD7FF",
+      "&#xD800;" => "\uFFFD", "&#xDFFF;" => "\uFFFD", "&#xE000;" => "\uE000"}.each do |source, text|
+      assert_equal text, Jabbah::Document.fragment(source).text, source
+    end
+  end
+
+  def test_scripts_end_where_browsers_end_them
+    {
+      '<script>a="<script>"</script><p>x' => 'a="<script>"',
+      "<script><!-- --> <!-- <script></script> --></script><p>x" => "<!-- --> <!-- <script></script> -->",
+      "<script><!-- <script>a</script> b</script><p>x" => "<!-- <script>a</script> b",
+      "<script><!-- <script></script> <script></script> --></script><p>x" => "<!-- <script></script> <script></script> -->"
+    }.each do |source, script|
+      document = Jabbah.parse(source)
+      assert_equal [script, "x"], [document.at("script").text, document.at("p")&.text], source
+    end
+    assert_equal "a <!-- b", Jabbah.parse("<script>a <!-- b").at("script").text
+  end
+
+  def test_head_and_body_open_only_once
+    {
+      " \n<p>x" => "<html><head></head><body><p>x</p></body></html>",
+      "" => "<html><head></head><body></body></html>",
+      "<p>a<head>b" => "<html><head></head><body><p>ab</p></body></html>",
+      "<p>a<body>b" => "<html><head></head><body><p>ab</p></body></html>",
+      '<head lang="en"><title>T</title><p>x<head id="y">' => '<html><head lang="en"><title>T</title></head><body><p>x</p></body></html>',
+      "<template><p>x</p></template><title>T</title>" => "<html><head><template><p>x</p></template><title>T</title></head><body></body></html>",
+      "<noscript><p>x" => "<html><head><noscript></noscript></head><body><p>x</p></body></html>",
+      "<form><form>x" => "<html><head></head><body><form>x</form></body></html>",
+      "<title>T</title>\n<p>x" => "<html><head><title>T</title>\n</head><body><p>x</p></body></html>"
+    }.each { |source, html| assert_equal html, Jabbah.parse(source).to_html, source }
+  end
+
+  def test_doctypes_nulls_and_damaged_attributes
+    assert_equal "html", Jabbah.parse("<!doctypehtml>").doctype
+    assert_equal '<!DOCTYPE html PUBLIC "x">', Jabbah.parse('<!-- c --><!DOCTYPE html PUBLIC "x"><!DOCTYPE other>').to_html[/<!DOCTYPE.*?>/]
+    assert_equal 1, Jabbah.parse("<!DOCTYPE html><!DOCTYPE other>").children.count { |node| node.type == :doctype }
+    fragment = ->(source) { Jabbah::Document.fragment(source).to_html }
+    assert_equal "ab", fragment.call("a\0b")
+    assert_equal '<a href="1">x</a>', fragment.call("<a HREF=1 href=2>x</a>")
+    assert_equal "<p>a</p>", fragment.call("<p>a<a href=\"x>b")
+    assert_empty Jabbah::Document.fragment("<p><![CDATA[]]></p>").at("p").children
+    ["<p>\nx</p>", "<pre></pre>", "<pre><b>x</b></pre>"].each { |html| assert_equal html, fragment.call(html) }
+  end
+
+  def test_indentation_follows_the_depth
+    html = Jabbah::Document.fragment("<ul><li><p><b>x</b></p></li></ul>").to_html(indent: "  ")
+    assert_equal "<ul>\n  <li>\n    <p>\n      <b>x</b>\n    </p>\n  </li>\n</ul>", html
+  end
 end
